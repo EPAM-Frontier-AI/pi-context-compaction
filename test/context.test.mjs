@@ -88,6 +88,30 @@ test('Ext-B stops explicitly when the first request crosses the trigger and no h
   assert.ok(result.entries.some(e => e.type === 'custom' && e.customType === 'context-auto-failed'));
 });
 
+test('native request-check rows match local task/summary dispatches and blocked attempts without payload data', () => {
+  const baseline = run('Ext-A', { scenario: 'auto', budget: 100000 });
+  const budget = Math.ceil(estimateRequest(baseline.fetch.at(-1).body) / 0.9);
+  const result = run('Ext-B', { scenario: 'auto', budget });
+  const checks = result.entries.filter(e => e.type === 'custom' && e.customType === 'context-request-check').map(e => e.data);
+  const allowed = checks.filter(row => row.outcome === 'allowed');
+  assert.equal(allowed.length, result.fetch.length, 'one allowed check for each local dispatch');
+  assert.deepEqual(allowed.map(row => row.units), result.fetch.map(row => estimateRequest(row.body)));
+  assert.ok(allowed.some(row => row.kind === 'task'));
+  assert.ok(allowed.some(row => row.kind === 'summary'));
+  assert.ok(checks.some(row => row.kind === 'task' && row.outcome === 'auto-trigger'));
+  assert.ok(checks.every(row => row.budget === budget && Object.keys(row).sort().join(',') === 'budget,kind,outcome,units'));
+  const taskBlocked = run('Int-B-Hard', { budget: 1 });
+  assert.equal(taskBlocked.fetch.length, 0);
+  assert.ok(taskBlocked.entries.some(e => e.type === 'custom' && e.customType === 'context-request-check' &&
+    e.data.kind === 'task' && e.data.outcome === 'blocked' && e.data.units > e.data.budget));
+
+  const blocked = run('Int-B-Hard', { scenario: 'manual-hard', budget: 20000, summaryPadding: 100000 });
+  const failed = blocked.entries.filter(e => e.type === 'custom' && e.customType === 'context-request-check' && e.data.outcome === 'blocked');
+  assert.equal(failed.length, 3);
+  assert.ok(failed.every(e => e.data.kind === 'summary' && e.data.units > e.data.budget));
+  assert.equal(blocked.fetch.filter(r => JSON.stringify(r.body.messages).includes('You are a context summarization assistant')).length, 0);
+});
+
 test('Ext-B can rearm and carry an earlier native checkpoint into a second compaction', () => {
   const baseline = run('Ext-A', { scenario: 'auto', budget: 100000 });
   const budget = Math.ceil(estimateRequest(baseline.fetch.at(-1).body) / 0.9);

@@ -75,7 +75,11 @@ export function registerGuard(pi, fixture = {}, guardOptions = {}) {
     if (pendingAuto && !autoBoundaryReady) {
       const error = ctx.sessionManager.getBranch().findLast(e => e.type === 'message' && e.message.role === 'assistant' &&
         e.message.stopReason === 'error' && e.message.errorMessage?.includes('CONTEXT_AUTO_COMPACT'));
-      if (!error) { halted = true; return; }
+      if (!error) {
+        halted = true;
+        return { entries: [...event.entries, { type: 'custom', customType: 'context-auto-failed',
+          data: { reason: 'missing-auto-trigger-error' } }] };
+      }
       autoBoundaryReady = true;
       return { entries: [...event.entries, { type: 'context_edit', targetId: error.id, replacement: null },
         { type: 'custom', customType: 'context-auto-trigger', data: { units: pendingAuto.units, budgetTokens: budget } }] };
@@ -133,23 +137,30 @@ export function registerGuard(pi, fixture = {}, guardOptions = {}) {
         const transformed = await options?.onPayload?.(payload, m);
         const final = transformed === undefined ? payload : transformed;
         const task = options?.sessionId === sessionId;
+        const record = (units, outcome) => pi.appendEntry('context-request-check', {
+          kind: task ? 'task' : 'summary', units, budget, outcome,
+        });
         let units;
         try {
           if (!final || final.model !== model.id) throw new Error('model changed');
           units = estimateRequest(final);
         }
         catch {
+          record(null, 'unsupported');
           failedFits++; pendingFailure = { task, reason: 'unsupported', units: null };
           throw new Error('CONTEXT_BUDGET unsupported request content');
         }
         if (task && guardOptions.enableAuto && strategy === 'Ext-B' && autoArmed && units >= Math.ceil(budget * config.values.autoTriggerRatio)) {
+          record(units, 'auto-trigger');
           autoArmed = false; pendingAuto = { units };
           throw new Error('CONTEXT_AUTO_COMPACT');
         }
         if (units > budget) {
+          record(units, 'blocked');
           failedFits++; pendingFailure = { task, reason: 'oversize', units };
           throw new Error(`CONTEXT_BUDGET exceeded: ${units} > ${budget} local units`);
         }
+        record(units, 'allowed');
         failedFits = 0; pendingFailure = undefined;
         if (task) {
           lastUnits = units;
