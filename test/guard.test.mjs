@@ -10,19 +10,22 @@ if (!pkg) throw new Error('Set PI_PACKAGE_DIR to installed Pi 1.7.0');
 assert.equal(JSON.parse(readFileSync(resolve(pkg, 'package.json'), 'utf8')).version, '1.7.0');
 const root = resolve(import.meta.dirname, '..');
 function run({ strategy = 'Int-B-Hard', budget = 10000, prompt = 'Complete the task.', load = true, scenario = '', size = 4000, pad = 0,
-  nativeAuto = false, model = 'openai/gpt-6-luna' }) {
+  nativeAuto = false, model = 'openai/gpt-6-luna', combined = false, routePin = false, agentConfig, flags = [] }) {
   const dir = mkdtempSync(resolve(import.meta.dirname, '.offline-'));
   try {
     const agent = resolve(dir, 'agent'), sessions = resolve(dir, 'sessions'), trace = resolve(dir, 'fetch.jsonl'), events = resolve(dir, 'events.jsonl');
     mkdirSync(agent); mkdirSync(sessions);
+    if (agentConfig) writeFileSync(resolve(agent, 'context-compaction.json'), JSON.stringify(agentConfig));
     writeFileSync(resolve(agent, 'settings.json'), JSON.stringify({
       extensions: load ? [resolve(import.meta.dirname, 'guard-fixture.ts')] : [], cacheWarming: 'off', retry: { enabled: false }, compaction: { enabled: nativeAuto, keepRecentTokens: 20 },
     }));
     // Even an unexpected native-provider fallback has only a local, closed endpoint.
-    writeFileSync(resolve(agent, 'models.json'), JSON.stringify({ providers: { openrouter: { baseUrl: 'http://127.0.0.1:9/v1' } } }));
+    writeFileSync(resolve(agent, 'models.json'), JSON.stringify({ providers: { openrouter: { baseUrl: 'http://127.0.0.1:9/v1',
+      ...(routePin ? { compat: { openRouterRouting: { only: ['synthetic-upstream'], allow_fallbacks: false } } } : {}) } } }));
     const result = spawnSync(process.execPath, [resolve(pkg, 'dist/bundle/cli.js'), '--offline', '--no-approve',
       '--no-context-files', '--no-skills', '--no-prompt-templates', '--no-themes', '--no-builtin-tools',
-      '--provider', 'guarded-openrouter', '--model', model, '--thinking', 'high', '--print', '--mode', 'json', '--session-dir', sessions], {
+      ...(combined ? ['--model', `guarded-openrouter/${model}`] : ['--provider', 'guarded-openrouter', '--model', model]),
+      '--thinking', 'high', '--print', '--mode', 'json', '--session-dir', sessions, ...flags], {
       cwd: dir, input: prompt, encoding: 'utf8', timeout: 20000,
       env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: '1',
         PI_SKIP_VERSION_CHECK: '1', PI_TELEMETRY: '0', OPENROUTER_API_KEY: 'synthetic-only',
@@ -57,6 +60,23 @@ test('all frozen route model IDs reach the native serializer unchanged', () => {
     assert.equal(result.fetch[0].body.model, model);
     assert.equal(result.fetch[0].auth, true);
   }
+});
+
+test('Harbor combined model spelling retains native OpenRouter routing pin', () => {
+  const result = run({ combined: true, routePin: true });
+  assert.equal(result.fetch.length, 1, `${result.stderr}\n${result.stdout}`);
+  assert.equal(result.fetch[0].body.model, 'openai/gpt-6-luna');
+  assert.deepEqual(result.fetch[0].body.provider, { only: ['synthetic-upstream'], allow_fallbacks: false });
+  assert.equal(result.fetch[0].auth, true);
+});
+
+test('Pi CLI config resolves flags over env and agent file and records sources', () => {
+  const result = run({ budget: 12000, agentConfig: { budgetTokens: 2000 }, flags: ['--compaction-budget', '24000'] });
+  assert.equal(result.fetch.length, 1, result.stderr);
+  const record = result.entries.find(e => e.type === 'custom' && e.customType === 'context-compaction-config');
+  assert.equal(record.data.budgetTokens, 24000);
+  assert.equal(record.data.sources.budgetTokens, 'cli');
+  assert.equal(record.data.sources.strategy, 'env');
 });
 
 test('guard absent, invalid strategy or over-budget input never dispatches', () => {

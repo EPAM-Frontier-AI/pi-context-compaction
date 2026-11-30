@@ -1,6 +1,9 @@
 // Capped OpenRouter route. Budget units are local estimates, not provider tokens.
 import { getBuiltinModel } from '@earendil-works/pi-ai/providers/all';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/compat';
+import { CONFIG_DIR_NAME, getAgentDir } from '@earendil-works/pi-coding-agent';
+import { join } from 'node:path';
+import { flagKeys, loadConfig } from './config.mjs';
 import { estimateRequest } from './budget.mjs';
 import { oldestEviction } from './fallback.mjs';
 
@@ -13,11 +16,7 @@ export default function (pi) {
 // Optional injection is for a trusted in-process offline test fixture, never env-driven.
 export function registerGuard(pi, fixture = {}) {
   const baseUrl = fixture.baseUrl ?? 'https://openrouter.ai/api/v1';
-  const strategy = process.env.PI_CONTEXT_STRATEGY;
-  const budget = Number(process.env.PI_CONTEXT_BUDGET_TOKENS);
-  if (!['Ext-B', 'Int-B-Hard'].includes(strategy) || !Number.isSafeInteger(budget) || budget <= 0) {
-    throw new Error('CONTEXT_BUDGET requires a capped strategy and positive integer budget');
-  }
+  for (const name of Object.values(flagKeys)) pi.registerFlag(name, { type: 'string', description: `Context compaction ${name}` });
   const models = IDS.map(id => {
     const model = getBuiltinModel('openrouter', id);
     return model && { ...model, baseUrl };
@@ -25,13 +24,26 @@ export function registerGuard(pi, fixture = {}) {
   if (models.some(model => !model || model.api !== 'openai-completions')) {
     throw new Error('CONTEXT_BUDGET missing expected Pi OpenRouter model metadata');
   }
-  let ready = false, sessionId, failedFits = 0, pendingFailure, halted = false;
+  let ready = false, sessionId, sourceModel, failedFits = 0, pendingFailure, halted = false, config, strategy, budget;
   const allowedModel = (model) => model?.provider === 'guarded-openrouter' && IDS.includes(model.id) && model.api === 'openai-completions';
   pi.on('session_start', (_event, ctx) => {
     sessionId = ctx.sessionManager.getSessionId();
+    ready = false; halted = false; failedFits = 0; pendingFailure = undefined;
+    try {
+      const flags = Object.fromEntries(Object.values(flagKeys).map(name => [name, pi.getFlag(name)]));
+      config = loadConfig({ agentDir: getAgentDir(), projectDir: join(ctx.cwd, CONFIG_DIR_NAME),
+        projectTrusted: ctx.isProjectTrusted(), env: process.env, flags });
+      ({ strategy, budgetTokens: budget } = config.values);
+    } catch (error) {
+      pi.appendEntry('context-compaction-config', { guardReady: false, error: String(error) });
+      console.error(`CONTEXT_BUDGET invalid configuration: ${String(error)}`);
+      return;
+    }
     const automaticCompactionEnabled = pi.getSettings().compaction?.enabled !== false;
-    ready = !automaticCompactionEnabled && allowedModel(ctx.model);
-    pi.appendEntry('context-compaction-config', { strategy, budgetTokens: budget, automaticCompactionEnabled,
+    sourceModel = ctx.model?.id ? ctx.modelRegistry.find('openrouter', ctx.model.id) : undefined;
+    ready = ['Ext-B', 'Int-B-Hard'].includes(strategy) && !automaticCompactionEnabled && allowedModel(ctx.model) &&
+      sourceModel?.api === 'openai-completions' && sourceModel.baseUrl === baseUrl;
+    pi.appendEntry('context-compaction-config', { ...config.values, sources: config.sources, automaticCompactionEnabled,
       metric: 'utf8-bytes-div4-plus-1600-per-inline-image', guardReady: ready });
     if (!ready) console.error('CONTEXT_BUDGET guard not ready; check provider/model and compaction.enabled=false');
   });
@@ -39,7 +51,10 @@ export function registerGuard(pi, fixture = {}) {
     if (!ready || halted || !allowedModel(ctx.model)) ctx.abort();
   });
   pi.on('model_select', (_event, ctx) => {
-    if (!allowedModel(ctx.model)) { ready = false; ctx.abort(); }
+    sourceModel = ctx.model?.id ? ctx.modelRegistry.find('openrouter', ctx.model.id) : undefined;
+    if (!allowedModel(ctx.model) || sourceModel?.api !== 'openai-completions' || sourceModel.baseUrl !== baseUrl) {
+      ready = false; ctx.abort();
+    }
   });
   pi.on('agent_before_settle', (event, ctx) => {
     if (!pendingFailure || !pendingFailure.task) return;
@@ -50,8 +65,8 @@ export function registerGuard(pi, fixture = {}) {
       e.message.stopReason === 'error' && e.message.errorMessage?.includes('CONTEXT_BUDGET'));
     const firstUser = branch.find(e => e.type === 'message' && e.message.role === 'user');
     const projected = ctx.sessionManager.buildSessionProjection().entries.filter(e => e.sourceEntry.id !== error?.id);
-    const targets = error && firstUser && failure.reason === 'oversize' && failedFits < 3
-      ? oldestEviction(projected, firstUser.id, 10) : null;
+    const targets = error && firstUser && failure.reason === 'oversize' && failedFits < config.values.maxOverflowRetries
+      ? oldestEviction(projected, firstUser.id, config.values.keepRecentEvents) : null;
     if (!targets) {
       halted = true;
       return { entries: [...event.entries, { type: 'custom', customType: 'context-cap-exhausted',
@@ -71,10 +86,12 @@ export function registerGuard(pi, fixture = {}) {
   pi.registerProvider('guarded-openrouter', {
     baseUrl, apiKey: '$OPENROUTER_API_KEY', api: 'openai-completions', models,
     streamSimple(model, context, options) {
-      if (halted || !ready || !IDS.includes(model.id) || model.api !== 'openai-completions' || model.baseUrl !== baseUrl) {
+      if (halted || !ready || !IDS.includes(model.id) || model.api !== 'openai-completions' || model.baseUrl !== baseUrl || sourceModel?.id !== model.id) {
         throw new Error('CONTEXT_BUDGET unsupported or unready guarded route');
       }
-      return native.streamSimple(model, context, { ...options, ...(fixture.fetch ? { fetch: fixture.fetch } : {}), async onPayload(payload, m) {
+      // Use Pi's resolved original model metadata, including provider/model routing overrides.
+      const routedModel = { ...sourceModel, provider: 'guarded-openrouter', baseUrl };
+      return native.streamSimple(routedModel, context, { ...options, ...(fixture.fetch ? { fetch: fixture.fetch } : {}), async onPayload(payload, m) {
         const transformed = await options?.onPayload?.(payload, m);
         const final = transformed === undefined ? payload : transformed;
         const task = options?.sessionId === sessionId;
