@@ -398,6 +398,37 @@ test('timing guidance is hard-only: model-hard names the 85% budget point, model
   }
 });
 
+test('integration: a notice on an earlier serialized message replays byte-identically in every later body', () => {
+  const result = run('model', { scenario: 'selective' });
+  assert.ok(result.fetch.length >= 3, `expected at least three requests, got ${result.fetch.length}`);
+  let replayed = 0;
+  for (let i = 1; i < result.fetch.length; i++) {
+    const prev = result.fetch[i - 1].body.messages;
+    const cur = result.fetch[i].body.messages;
+    prev.slice(0, -1).forEach((message, j) => {
+      const bytes = JSON.stringify(message.content);
+      if (!/Context estimate/.test(bytes)) return;
+      assert.equal(JSON.stringify(cur[j].content), bytes, `request ${i} message ${j}`);
+      replayed++;
+    });
+  }
+  assert.ok(replayed >= 1, 'at least one earlier notice was replayed');
+});
+
+test('all three model strategies carry the same snapshot sentence in the native payload; model adds no timing or threshold advice', () => {
+  const sentence = 'Context estimates are snapshots from each request attempt; treat only the newest notice as the latest available estimate.';
+  const text = {};
+  for (const strategy of ['model', 'model-soft', 'model-hard']) {
+    const result = run(strategy, { warning: 100000, budget: 20000 });
+    text[strategy] = collapseDescription(result.fetch[0].body);
+    assert.ok(text[strategy].includes(sentence), `${strategy} carries the snapshot sentence`);
+  }
+  assert.equal(text.model, text['model-soft'], 'model and model-soft share the description exactly');
+  assert.ok(text['model-hard'].startsWith(text.model), 'model-hard differs only by its appended hard-only timing sentence');
+  assert.doesNotMatch(text.model, /85%|budget|threshold|warning|before|timing|compact/i, 'model has no timing or threshold advice');
+  assert.match(text['model-hard'], /Consider collapsing only once context usage reaches about 85% of the 20000 local-unit budget\./);
+});
+
 test('the meter keeps the native role shape: no synthetic user turn, notice on the existing final message', () => {
   const first = run('model', { scenario: 'selective' });
   assert.deepEqual(first.fetch[0].body.messages.map(m => m.role), ['system', 'user']);
@@ -410,13 +441,22 @@ test('the meter keeps the native role shape: no synthetic user turn, notice on t
   assert.deepEqual(withoutNotice(afterTool).messages.map(m => m.role), afterTool.messages.map(m => m.role));
 });
 
+// Removes only the final message's new notice; replayed notices on earlier messages remain, as they are counted.
+function withoutFinalNotice(body) {
+  const copy = structuredClone(body);
+  const last = copy.messages.at(-1);
+  if (typeof last.content === 'string') last.content = last.content.replace(/\n\[Context estimate[\s\S]*$/, '');
+  else if (Array.isArray(last.content)) last.content = last.content.filter(part => !(part.type === 'text' && /^\n\[(Context estimate|Warning)/.test(part.text)));
+  return copy;
+}
+
 test('hard cap ledger equals the exact final dispatched body, and the stated meter number matches the body before the notice', () => {
   const result = run('model-hard', { scenario: 'selective', budget: 20000 });
   const allowed = result.entries.filter(e => e.type === 'custom' && e.customType === 'context-request-check' && e.data.outcome === 'allowed').map(e => e.data.units);
   assert.deepEqual(allowed, result.fetch.map(r => estimateRequest(r.body)), 'ledger counts the final body, including the notice');
   for (const row of result.fetch) {
-    const stated = Number(JSON.stringify(row.body.messages).match(/Context estimate: (\d+) local units/)?.[1]);
-    assert.equal(stated, estimateRequest(withoutNotice(row.body)), 'stated number is the estimate before the notice');
+    const stated = [...JSON.stringify(row.body.messages).matchAll(/Context estimate: (\d+) local units/g)].at(-1)?.[1];
+    assert.equal(Number(stated), estimateRequest(withoutFinalNotice(row.body)), 'stated number is the estimate before this notice, replays included');
   }
 });
 

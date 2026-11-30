@@ -24,7 +24,7 @@ export function registerSelective(pi, control) {
   };
   pi.registerTool({
     name: 'collapse_context', label: 'Collapse context',
-    description: 'Replace an ordered range of active event IDs with your own concise summary. The summary takes the place of the first selected event; the other selected events are omitted, and their IDs are listed with the summary. Event IDs appear as [id:…] on selectable messages; the initial instruction is protected and has no ID. Keep whole tool call/result pairs.' + (hard ? ` Consider collapsing only once context usage reaches about 85% of the ${hardValues.budgetTokens} local-unit budget.` : ''),
+    description: 'Replace an ordered range of active event IDs with your own concise summary. The summary takes the place of the first selected event; the other selected events are omitted, and their IDs are listed with the summary. Event IDs appear as [id:…] on selectable messages; the initial instruction is protected and has no ID. Keep whole tool call/result pairs. Context estimates are snapshots from each request attempt; treat only the newest notice as the latest available estimate.' + (hard ? ` Consider collapsing only once context usage reaches about 85% of the ${hardValues.budgetTokens} local-unit budget.` : ''),
     parameters: Type.Object({ start_id: Type.String(), end_id: Type.String(), summary: Type.String({ minLength: 1, maxLength: 8000 }) }),
     executionMode: 'sequential',
     async execute(_id, params, signal, _update, ctx) {

@@ -3,14 +3,16 @@ import timing from './index.ts';
 import { registerGuard } from './guard.ts';
 import { registerSelective } from './selective.ts';
 import { registerAuto } from './auto.ts';
-import { addMeter } from './meter.mjs';
+import { createMeter, branchIndex } from './meter.mjs';
 
 export default function (pi) { setupContext(pi); }
 
 export function setupContext(pi, fixture = {}) {
   const control = registerGuard(pi, fixture, { enableAuto: true });
   let registrationError = false;
+  const meter = createMeter(); // session-local; cleared at session_start, no reload persistence
   pi.on('session_start', (_event, ctx) => {
+    meter.reset();
     const mode = control.getConfig()?.values.strategy;
     if (!control.isReady()) return;
     registrationError = false;
@@ -33,9 +35,14 @@ export function setupContext(pi, fixture = {}) {
       if (ctx.hasUI) ctx.ui.notify(JSON.stringify(control.getConfig()?.values ?? { error: 'invalid configuration' }), 'info');
     },
   });
-  pi.on('before_provider_request', (event) => {
+  pi.on('before_provider_request', (event, ctx) => {
     const config = control.getConfig()?.values;
     if (!config || !['model', 'model-hard', 'model-soft'].includes(config.strategy)) return;
-    try { return addMeter(event.payload, config); } catch { return; }
+    try {
+      const { payload, attempt } = meter.apply(event.payload, config, branchIndex(ctx.sessionManager.buildSessionProjection().entries, ctx.sessionManager.getBranch()));
+      // A recorded attempt is not a delivery claim: guard or transport may still block this request.
+      if (attempt) pi.appendEntry('context-meter-attempt', attempt);
+      return payload;
+    } catch { return; }
   });
 }
