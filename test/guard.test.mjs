@@ -107,6 +107,20 @@ test('a mid-run switch away from the guarded provider aborts before any unguarde
   assert.ok(result.entries.filter(e => e.type === 'message' && e.message?.role === 'assistant' && e.message.provider === 'openrouter').every(e => e.message.stopReason === 'aborted'));
 });
 
+test('model can collapse a paired event range and retrieve its original archived result', () => {
+  const result = run({ budget: 20000, scenario: 'selective' });
+  assert.equal(result.fetch.length, 5, `${result.stderr}\n${result.stdout}`);
+  const collapsed = result.entries.find(e => e.type === 'custom' && e.customType === 'context-collapse');
+  assert.ok(collapsed && collapsed.data.targets.length === 2);
+  assert.equal(result.entries.filter(e => e.type === 'context_edit' && collapsed.data.targets.includes(e.targetId)).length, 2);
+  assert.ok(result.entries.some(e => e.type === 'message' && e.message?.role === 'toolResult' &&
+    e.message.content?.some(c => c.text?.startsWith('data data'))), 'raw original remains in the session');
+  const postCollapse = JSON.stringify(result.fetch[3].body.messages);
+  assert.match(postCollapse, /Recovered summary/);
+  assert.doesNotMatch(postCollapse, /(?:data ){40}/, 'the full old result leaves the projected context');
+  assert.match(JSON.stringify(result.fetch[4].body.messages), /(?:data ){40}/, 'retrieval returns original content');
+});
+
 test('an oversize task evicts oldest events and resumes with initial and recent context intact', () => {
   const baseline = run({ budget: 100000, scenario: 'fallback', size: 600 });
   assert.equal(baseline.fetch.length, 12);

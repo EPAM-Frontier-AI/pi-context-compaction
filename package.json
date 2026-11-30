@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Model-requested native Pi context compaction",
-  "pi": { "extensions": ["./index.ts"] },
+  "pi": { "extensions": ["./context.ts"] },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
     "typebox": "*"

@@ -24,11 +24,11 @@ export function registerGuard(pi, fixture = {}) {
   if (models.some(model => !model || model.api !== 'openai-completions')) {
     throw new Error('CONTEXT_BUDGET missing expected Pi OpenRouter model metadata');
   }
-  let ready = false, sessionId, sourceModel, failedFits = 0, pendingFailure, halted = false, config, strategy, budget;
+  let ready = false, capped = false, sessionId, sourceModel, failedFits = 0, pendingFailure, halted = false, config, strategy, budget, lastUnits;
   const allowedModel = (model) => model?.provider === 'guarded-openrouter' && IDS.includes(model.id) && model.api === 'openai-completions';
   pi.on('session_start', (_event, ctx) => {
     sessionId = ctx.sessionManager.getSessionId();
-    ready = false; halted = false; failedFits = 0; pendingFailure = undefined;
+    ready = false; halted = false; failedFits = 0; pendingFailure = undefined; config = undefined;
     try {
       const flags = Object.fromEntries(Object.values(flagKeys).map(name => [name, pi.getFlag(name)]));
       config = loadConfig({ agentDir: getAgentDir(), projectDir: join(ctx.cwd, CONFIG_DIR_NAME),
@@ -41,16 +41,21 @@ export function registerGuard(pi, fixture = {}) {
     }
     const automaticCompactionEnabled = pi.getSettings().compaction?.enabled !== false;
     sourceModel = ctx.model?.id ? ctx.modelRegistry.find('openrouter', ctx.model.id) : undefined;
-    ready = ['Ext-B', 'Int-B-Hard'].includes(strategy) && !automaticCompactionEnabled && allowedModel(ctx.model) &&
-      sourceModel?.api === 'openai-completions' && sourceModel.baseUrl === baseUrl;
+    capped = ['Ext-B', 'Int-B-Hard'].includes(strategy);
+    ready = capped ? !automaticCompactionEnabled && allowedModel(ctx.model) && sourceModel?.api === 'openai-completions' && sourceModel.baseUrl === baseUrl
+      : ctx.model?.provider !== 'guarded-openrouter';
     pi.appendEntry('context-compaction-config', { ...config.values, sources: config.sources, automaticCompactionEnabled,
-      metric: 'utf8-bytes-div4-plus-1600-per-inline-image', guardReady: ready });
+      metric: 'utf8-bytes-div4-plus-1600-per-inline-image', guardReady: capped ? ready : null });
     if (!ready) console.error('CONTEXT_BUDGET guard not ready; check provider/model and compaction.enabled=false');
   });
   pi.on('before_agent_start', (_event, ctx) => {
-    if (!ready || halted || !allowedModel(ctx.model)) ctx.abort();
+    if (!ready || halted || (capped && !allowedModel(ctx.model)) || (!capped && ctx.model?.provider === 'guarded-openrouter')) ctx.abort();
   });
   pi.on('model_select', (_event, ctx) => {
+    if (!capped) {
+      if (ctx.model?.provider === 'guarded-openrouter') { ready = false; ctx.abort(); }
+      return;
+    }
     sourceModel = ctx.model?.id ? ctx.modelRegistry.find('openrouter', ctx.model.id) : undefined;
     if (!allowedModel(ctx.model) || sourceModel?.api !== 'openai-completions' || sourceModel.baseUrl !== baseUrl) {
       ready = false; ctx.abort();
@@ -86,7 +91,7 @@ export function registerGuard(pi, fixture = {}) {
   pi.registerProvider('guarded-openrouter', {
     baseUrl, apiKey: '$OPENROUTER_API_KEY', api: 'openai-completions', models,
     streamSimple(model, context, options) {
-      if (halted || !ready || !IDS.includes(model.id) || model.api !== 'openai-completions' || model.baseUrl !== baseUrl || sourceModel?.id !== model.id) {
+      if (!capped || halted || !ready || !IDS.includes(model.id) || model.api !== 'openai-completions' || model.baseUrl !== baseUrl || sourceModel?.id !== model.id) {
         throw new Error('CONTEXT_BUDGET unsupported or unready guarded route');
       }
       // Use Pi's resolved original model metadata, including provider/model routing overrides.
@@ -108,9 +113,10 @@ export function registerGuard(pi, fixture = {}) {
           failedFits++; pendingFailure = { task, reason: 'oversize', units };
           throw new Error(`CONTEXT_BUDGET exceeded: ${units} > ${budget} local units`);
         }
-        if (task) { failedFits = 0; pendingFailure = undefined; }
+        if (task) { failedFits = 0; pendingFailure = undefined; lastUnits = units; }
         return final;
       } });
     },
   });
+  return { getConfig: () => config, isReady: () => ready, isCapped: () => capped, getLastUnits: () => lastUnits };
 }

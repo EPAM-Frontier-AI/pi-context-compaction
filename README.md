@@ -1,6 +1,8 @@
 # Pi context compaction
 
-Experimental extension for **Pi 1.7.0**. In model mode, `compact_context` asks Pi to use its own manual compactor and then continue the task. This is not a request-size cap or selective history editor. Other Pi releases have not been verified. This local candidate is not published.
+Experimental extension for **Pi 1.7.0**. The preserved v1 `index.ts` exposes `compact_context`: the model asks Pi to use its own manual compactor and then continue the task. Other Pi releases have not been verified.
+
+A newer local development entry point, `context.ts`, adds selective context tools and a local-budget guard. It is not yet a complete or admitted experiment condition: see [development status](GUARD-STATUS.md). The v1 instructions below describe `index.ts`, not the new entry point.
 
 ## Behavior
 
