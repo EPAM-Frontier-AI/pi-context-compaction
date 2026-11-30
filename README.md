@@ -70,7 +70,7 @@ agents:
 datasets:
   - name: terminal-bench/terminal-bench-2-1
     ref: 'sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a'
-    task_names: [custom-memory-heap-crash]
+    task_names: [terminal-bench/custom-memory-heap-crash]
 ```
 
 For an integration-only smoke, the owner may append a one-time instruction to call `compact_context` alone after the warning, then finish the stock task. Do not mix that hint into a measured comparison. The selected task and verifier remain unchanged. The stock Harbor Pi agent overrides `PI_CODING_AGENT_DIR` for custom endpoints or MCP; this sketch assumes neither. EF's `PinnedPi` also replaces that directory, so select the explicit native class shown. Harbor's own generic Pi `config` and arbitrary `--extension` kwargs are not supported. Harbor normally installs the requested Pi version; check the actual executable and path. An isolated config directory does not guarantee a task's project settings cannot override agent settings; verify effective settings and trust.
