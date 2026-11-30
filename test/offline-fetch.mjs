@@ -1,0 +1,25 @@
+// Explicitly injected into the native client; never reaches a network.
+import { appendFileSync } from 'node:fs';
+let calls = 0;
+export async function offlineFetch(input, init) {
+  const request = input instanceof Request ? input : new Request(input, init);
+  if (!request.url.startsWith('http://127.0.0.1:9/')) throw new Error('test refused non-local endpoint');
+  const body = await request.text();
+  appendFileSync(process.env.TEST_FETCH_TRACE, JSON.stringify({ url: request.url, body: JSON.parse(body),
+    auth: request.headers.has('authorization') }) + '\n');
+  calls++;
+  const bodyObject = JSON.parse(body);
+  const summary = JSON.stringify(bodyObject.messages).includes('You are a context summarization assistant');
+  const name = process.env.TEST_SCENARIO === 'fallback' && calls <= 11 ? 'build_history'
+    : process.env.TEST_SCENARIO === 'switch' && calls === 1 ? 'switch_model'
+    : process.env.TEST_SCENARIO === 'summary' && !summary && calls === 1 ? 'build_history'
+    : process.env.TEST_SCENARIO === 'summary' && !summary && calls === 2 ? 'request_summary' : null;
+  const tool = name !== null;
+  const delta = tool ? { tool_calls: [{ index: 0, id: `tc-${calls}`, type: 'function', function: { name, arguments: '{}' } }] } : { content: summary ? 'Summary.' : 'Done.' };
+  const chunks = [
+    { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'openai/gpt-6-luna', choices: [{ index: 0, delta, finish_reason: null }] },
+    { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'openai/gpt-6-luna', choices: [{ index: 0, delta: {}, finish_reason: tool ? 'tool_calls' : 'stop' }] },
+  ];
+  return new Response(chunks.map(x => `data: ${JSON.stringify(x)}\n\n`).join('') + 'data: [DONE]\n\n',
+    { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
