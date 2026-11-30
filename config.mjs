@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const defaults = { strategy: 'timing', budgetTokens: 16000, warningTokens: 16000, autoTriggerRatio: 0.8,
+const defaults = { strategy: 'off', budgetTokens: 16000, warningTokens: 16000, autoTriggerRatio: 0.8,
   keepRecentEvents: 10, maxOverflowRetries: 3 };
 const envKeys = { strategy: 'PI_CONTEXT_STRATEGY', budgetTokens: 'PI_CONTEXT_BUDGET_TOKENS', warningTokens: 'PI_CONTEXT_WARNING_TOKENS',
   autoTriggerRatio: 'PI_CONTEXT_AUTO_TRIGGER_RATIO', keepRecentEvents: 'PI_CONTEXT_KEEP_RECENT_EVENTS', maxOverflowRetries: 'PI_CONTEXT_MAX_OVERFLOW_RETRIES' };
 const flagKeys = { strategy: 'compaction-strategy', budgetTokens: 'compaction-budget', warningTokens: 'compaction-warning',
   autoTriggerRatio: 'compaction-auto-ratio', keepRecentEvents: 'compaction-keep-recent', maxOverflowRetries: 'compaction-max-retries' };
-const strategies = ['off', 'Ext-A', 'Ext-B', 'Int-A', 'Int-B-Hard', 'Int-B-Soft', 'timing'];
+const strategies = ['off', 'auto-hard', 'model', 'model-hard', 'model-soft', 'timing'];
 
 function checkObject(source, name) {
   if (!source || typeof source !== 'object' || Array.isArray(source)) throw new Error(`${name} must be an object`);

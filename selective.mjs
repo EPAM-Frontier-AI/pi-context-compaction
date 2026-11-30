@@ -1,12 +1,3 @@
-export function catalogPage(projectedEntries, beforeId, limit = 80) {
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 120) throw new Error('Invalid catalog page size');
-  const visible = projectedEntries.filter(e => e?.sourceEntry?.id && Array.isArray(e.messages) && e.messages.length);
-  const end = beforeId === undefined ? visible.length : visible.findIndex(e => e.sourceEntry.id === beforeId);
-  if (end < 0) throw new Error('Catalog cursor is not in active context');
-  const start = Math.max(0, end - limit);
-  return { items: visible.slice(start, end), nextBefore: start > 0 ? visible[start].sourceEntry.id : null };
-}
-
 // Validate a contiguous, branch-local projected range before proposing any edits.
 export function selectRange(projectedEntries, startId, endId, initialUserId) {
   const visible = projectedEntries.filter(e => e?.sourceEntry?.id && Array.isArray(e.messages) && e.messages.length);

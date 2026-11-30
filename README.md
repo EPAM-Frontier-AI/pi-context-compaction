@@ -1,82 +1,83 @@
 # Pi context compaction
 
-Experimental extension for **Pi 1.7.0**. The unified `context.ts` entry point offers selective context tools, automatic compaction and an optional shared local-budget guard. See [strategy configuration and commissioning limits](GUARD-STATUS.md). The preserved v1 `index.ts` provides the timing-only `compact_context` tool described below; other Pi releases have not been verified.
+An opt-in extension for experimenting with how an agent manages its conversation context. It lets the model summarize a chosen range of past events and retrieve originals later, or lets the harness compact automatically under a local budget.
 
-**Private commissioning pin:** `055eeb5e33ff68bf916fbb223691b7b15efeb4b1` in the [private repository](https://github.com/EPAM-Frontier-AI/pi-context-compaction). The commissioning candidate is local; this documentation update does not publish it. Native Harbor diagnostics exercised Luna's selective collapse, retrieval and bounded fallback, and DeepSeek Flash's automatic summaries. A subsequent provider HTTP 429 on the DeepSeek diagnostic is a rate limit, not a policy grade; these hinted diagnostics are not a score comparison.
+The design is inspired by NVIDIA’s [*Letting Models Manage Their Own Context*](https://arxiv.org/abs/2611.34147). The paper studied model-driven and harness-driven compaction in NOOA. This extension adapts those ideas to Pi; it is not the same harness or a reproduction of the paper’s results.
 
-The enforced budget counts deterministic **local units** from the outgoing request; it is not a provider-token or billing cap. Record provider usage and summary costs separately. Live diagnostics are narrow mechanism evidence, not a general reliability guarantee.
+## Quick start
 
-## v1 timing-only behavior
+Nothing is installed or enabled automatically. Load the extension explicitly from a trusted checkout:
 
-Set `PI_CONTEXT_MODE=model` and Pi's effective `compaction.enabled=false` for the model-triggered condition. The tool must be the **only** tool call in the assistant response; mixed or nested calls are rejected so the model can retry it alone. Pi finishes that tool batch, settles the run, then the extension awaits native `ctx.compact()` before scheduling a continuation. A successful native summary is a normal Pi compaction entry, with usage when Pi records it; failures are reported to the model on continuation. Duplicate pending requests are not scheduled twice. An aborted run or aborted compaction is not restarted by this extension. If other queued work prevents the run from settling, compaction waits; it is not an immediate tool result or a hard timing guarantee.
+```sh
+pi -e /path/to/pi-context-compaction/context.ts \
+  --compaction-strategy model-soft --compaction-warning 16000
+```
 
-Model mode does not turn off automatic compaction itself: the operator must set it in Pi settings. The extension records effective mode, warning threshold, and the automatic-compaction flag in a `context-compaction-config` session entry, logs a configuration error on stderr, and refuses the tool if automatic compaction is enabled. Verify the record and extension load before interpreting a run; extension loading failures can otherwise leave Pi running without this behavior. In Pi 1.7.0, `enabled=false` disables both threshold auto-compaction **and native overflow/length compact-and-retry recovery**. It does not prevent provider overflow or prevent a human's manual compaction.
+In interactive Pi, `/context-compaction` shows the effective configuration. The unified entry point defaults to `off` when no strategy is selected. Normal `pi` without `-e` does not load this checkout unless you separately configure or install it. Pi’s `--no-extensions` disables **all** extensions, not just this one.
 
-Set `PI_CONTEXT_MODE=auto` for the native automatic condition: no model tool is registered, and Pi's settings determine automatic compaction and recovery. No provider, model, thinking, or model-specific Pi compaction setting is changed by the extension; native model switching and model-specific overrides continue to apply. Set the desired effective `compaction.enabled=true` for this condition.
+## Strategies
 
-Both modes offer the same optional model-visible warning: `PI_CONTEXT_WARNING_TOKENS=8000` inserts a short message once when Pi's current estimated usage reaches 8,000 tokens. It rearms when usage falls below the threshold or the selected model changes; `0` (the default) disables it. It is not a compaction trigger. Pi's estimate uses reported usage and estimated trailing messages, not an exact serialized-request token count. A warning on a final turn does not itself force another model call. Invalid mode or threshold makes the extension fail to load. Repeated warnings and mode choices can affect model behavior; keep the warning configuration the same when comparing conditions.
+| Strategy | Context behavior | Model-visible context tools | Paper-inspired study label |
+|---|---|---|---|
+| `off` | No extension compaction or meter | None | Ext-A |
+| `auto-hard` | Harness compacts at 80% of a hard local budget | None | Ext-B |
+| `model` | Model chooses when to compact; no threshold hint or hard local cap | Collapse and retrieve | Int-A |
+| `model-soft` | Model chooses, with a soft threshold warning | Collapse and retrieve | Int-B-Soft |
+| `model-hard` | Model chooses, with 85% guidance, a stated budget and a hard local cap | Collapse and retrieve | Int-B-Hard |
+| `timing` | Legacy model-triggered native Pi compaction | `compact_context` in model mode | — |
 
-## v1 loading and testing
+`collapse_context` replaces a selected range of active events with a model-written summary in the first event's position. It preserves the original instruction and keeps tool calls paired with their results. The summary lists archived IDs, and `retrieve_context` returns an original event by ID. Selectable event IDs are shown inline, without a separate catalog tool; the protected initial instruction, failed or aborted assistant turns, and thinking-only assistant turns are not labelled. Original events remain in the session history; compaction is not deletion or a privacy boundary. If overflow fallback later evicts a summary, its visible list of archived IDs is also removed.
 
-Use a trusted, pinned checkout. Load `index.ts` by an absolute path in the Pi agent directory's `settings.json`, or for a one-off invocation use `pi -e /absolute/path/index.ts`. Extensions execute with the agent's permissions and can see its context. Remove the extension path or use `--no-extensions` to opt out (do not also pass `-e`). No `npm install` is needed: Pi supplies TypeBox and its own extension API.
+All three model-managed strategies add a neutral local-usage indicator when the final request message is a user or tool message. This is a Pi-specific adaptation, not a separate user turn. `model` has no timing instruction; comparing it with stock Pi changes the tools, inline IDs and meter together.
 
-Example isolated model-mode `settings.json`:
+The `timing` strategy is separate from the selective strategies: it lets the model request Pi’s native summarizer instead of writing a range summary itself. The standalone legacy entry point `index.ts` remains available for that behavior.
+
+## Configuration
+
+Choose a strategy with `--compaction-strategy` or `PI_CONTEXT_STRATEGY`. The remaining flags are optional:
+
+| Flag | Environment variable | Purpose |
+|---|---|---|
+| `--compaction-budget` | `PI_CONTEXT_BUDGET_TOKENS` | Hard local budget for `auto-hard` and `model-hard` |
+| `--compaction-warning` | `PI_CONTEXT_WARNING_TOKENS` | Soft warning threshold for `model-soft` |
+| `--compaction-auto-ratio` | `PI_CONTEXT_AUTO_TRIGGER_RATIO` | `auto-hard` trigger as a fraction of the budget; default `0.8` |
+| `--compaction-keep-recent` | `PI_CONTEXT_KEEP_RECENT_EVENTS` | Minimum recent events retained by `auto-hard` automatic summaries; default `10` |
+| `--compaction-max-retries` | `PI_CONTEXT_MAX_OVERFLOW_RETRIES` | Maximum failed fits before stopping; default `3` |
+
+Configuration can also be placed in `context-compaction.json` in the Pi agent directory, or in a trusted project’s `.pi/` directory. Precedence is **flags → environment → trusted project → agent directory → defaults**. Use `/context-compaction` to check the resolved values.
+
+### Hard local budgets
+
+`auto-hard` and `model-hard` require the `guarded-openrouter` provider and Pi settings that give the extension control of compaction:
 
 ```json
 {
-  "extensions": ["/opt/pi-context/index.ts"],
-  "compaction": { "enabled": false, "keepRecentTokens": 2000 },
+  "compaction": { "enabled": false, "keepRecentTokens": 0 },
   "cacheWarming": "off"
 }
 ```
 
-The 2,000-token retention is an example, not a required benchmark condition. If retained history covers the whole session, Pi reports `Nothing to compact`; e.g. the native default 20,000 retained tokens can be larger than an 8,000-token warning. The compactor may make one or more paid summary requests, and a smaller follow-up is not guaranteed. Choose and record retention and retry settings explicitly for an experiment.
-
-Run deterministic offline checks against an already installed Pi 1.7.0 and Node 22+:
+For example, after putting those settings in the chosen Pi agent directory and setting `OPENROUTER_API_KEY` in your environment:
 
 ```sh
-export PI_PACKAGE_DIR=/absolute/path/to/node_modules/@earendil-works/pi-coding-agent
+pi -e /path/to/pi-context-compaction/context.ts \
+  --provider guarded-openrouter --model deepseek/deepseek-v4.1-flash-1017 \
+  --compaction-strategy model-hard --compaction-budget 16000
+```
+
+The guarded provider currently supports `openai/gpt-6-luna`, `deepseek/deepseek-v4.1-flash-1017`, `thinkingmachines/inkling-2-mini` and `z-ai/glm-5.3-flash` on OpenRouter. It checks the complete outgoing request after transformations, using `ceil(non-image UTF-8 JSON bytes / 4) + 1600 × inline images`. These are **local units**, not provider tokens or a billing limit. Unsupported image forms fail closed. `auto-hard` defers its automatic summary if no older events can be compacted while retaining the recent suffix. Requests that do not fit use the same bounded oldest-complete-event fallback in both hard-budget strategies, protecting the initial instruction and newest active event or tool batch; exhaustion stops dispatch.
+
+The uncapped strategies leave Pi’s native compaction settings in effect. To isolate model-controlled behavior from Pi’s automatic compaction, disable the latter explicitly in the relevant Pi settings. In Pi 1.7.0 that also disables native overflow compact-and-retry recovery.
+
+## Compatibility and development
+
+The extension targets Pi `1.7.0`. Load the whole checkout: `context.ts` imports sibling files. Extensions run with the agent’s permissions, so use only a trusted version. The local meter and warnings are Pi-specific adaptations; their placement and wording are not claimed to match the paper exactly.
+
+For offline checks with Node 22+ and an installed Pi 1.7.0:
+
+```sh
+export PI_PACKAGE_DIR=/path/to/node_modules/@earendil-works/pi-coding-agent
 npm test
 ```
 
-The tests validate the installed package's version, load this extension using Pi, and launch the real Pi CLI in `--print --mode json` with an **in-process scripted provider** that makes no network calls. They check a sibling-call rejection, native summary ordering and continued task request in success/failure cases. Abort and compaction-cancellation paths are covered only by simulated handler calls, not real Pi cancellation. Queued steering and follow-up while a request is pending are unverified. These tests are not an inference or Harbor integration proof.
-
-## v1 native Harbor 0.27.0 sketch
-
-This is an unverified provisioning recipe, not authorization to launch. Pin the extension to a committed revision and hash the exact extension and settings files. Stage `settings.json` and `index.ts` in separate host-readable immutable files, without credentials or private materials. Supply credentials through the normal Harbor/EF environment, not these files. Each Docker trial has its own writable `/tmp/pi-config`; only the two inputs below are host bind-mounted read-only. The host inputs are shared, not independent mutable trial state. Verify permissions, effective settings, version, load and mounted content in the actual trial. No task, image or verifier change is implied.
-
-```yaml
-n_attempts: 1
-n_concurrent_trials: 1
-retry:
-  max_retries: 0
-environment:
-  type: docker
-  mounts:
-    - type: bind
-      source: /ABSOLUTE/PINNED/settings.json
-      target: /tmp/pi-config/settings.json
-      read_only: true
-    - type: bind
-      source: /ABSOLUTE/PINNED/index.ts
-      target: /opt/pi-context/index.ts
-      read_only: true
-agents:
-  - import_path: harbor.agents.installed.pi:Pi
-    model_name: openrouter/openai/gpt-6-luna
-    env:
-      PI_CODING_AGENT_DIR: /tmp/pi-config
-      PI_CONTEXT_MODE: model
-      PI_CONTEXT_WARNING_TOKENS: '8000'
-    kwargs:
-      version: 1.7.0
-      reasoning_effort: medium
-datasets:
-  - name: terminal-bench/terminal-bench-2-1
-    ref: 'sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a'
-    task_names: [terminal-bench/custom-memory-heap-crash]
-```
-
-For an integration-only smoke, the owner may append a one-time instruction to call `compact_context` alone after the warning, then finish the stock task. Do not mix that hint into a measured comparison. The selected task and verifier remain unchanged. The stock Harbor Pi agent overrides `PI_CODING_AGENT_DIR` for custom endpoints or MCP; this sketch assumes neither. EF's `PinnedPi` also replaces that directory, so select the explicit native class shown. Harbor's own generic Pi `config` and arbitrary `--extension` kwargs are not supported. Harbor normally installs the requested Pi version; check the actual executable and path. An isolated config directory does not guarantee a task's project settings cannot override agent settings; verify effective settings and trust.
-
-Preserve private trial evidence. Record the runner and dataset/task identities, resolved model/route and reasoning, Pi version, extension revision/hash, settings, tool call, native compaction entry/summary usage and cost, smaller subsequent **per-request** evidence, continuation and stock verifier result. Requested configuration is not observed execution; a script or static recipe is not a runtime proof.
+See [GUARD-STATUS.md](GUARD-STATUS.md) for hard-budget mechanics, supported models and limitations. Provider usage and summary costs should be recorded separately from the local estimate.

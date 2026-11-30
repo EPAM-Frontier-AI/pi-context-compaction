@@ -5,7 +5,8 @@ import { CONFIG_DIR_NAME, getAgentDir } from '@earendil-works/pi-coding-agent';
 import { join } from 'node:path';
 import { flagKeys, loadConfig } from './config.mjs';
 import { estimateRequest } from './budget.mjs';
-import { oldestEviction } from './fallback.mjs';
+import { oldestEviction, newestActiveGroupSize, pairingProblem } from './fallback.mjs';
+import { planAutoCompaction } from './auto.mjs';
 
 const IDS = ['openai/gpt-6-luna', 'thinkingmachines/inkling-2-mini', 'deepseek/deepseek-v4.1-flash-1017', 'z-ai/glm-5.3-flash'];
 
@@ -25,7 +26,12 @@ export function registerGuard(pi, fixture = {}, guardOptions = {}) {
     throw new Error('CONTEXT_BUDGET missing expected Pi OpenRouter model metadata');
   }
   let ready = false, capped = false, sessionId, sourceModel, selectedModelId, failedFits = 0, pendingFailure, halted = false, config, strategy, budget, lastUnits;
-  let autoArmed = true, pendingAuto, autoBoundaryReady = false;
+  let autoArmed = true, pendingAuto, autoBoundaryReady = false, sessionManager;
+  // auto-hard can summarize only if some older, non-initial events lie outside the retained suffix.
+  const autoFeasible = () => {
+    const initial = sessionManager.getBranch().find(e => e.type === 'message' && e.message.role === 'user');
+    return !!initial && planAutoCompaction(sessionManager.buildSessionProjection().entries, initial.id, config.values.keepRecentEvents) !== null;
+  };
   const allowedModel = (model) => model?.provider === 'guarded-openrouter' && IDS.includes(model.id) && model.api === 'openai-completions';
   const hardSettingsReady = (model) => {
     const settings = pi.getSettings();
@@ -35,6 +41,7 @@ export function registerGuard(pi, fixture = {}, guardOptions = {}) {
   };
   pi.on('session_start', (_event, ctx) => {
     sessionId = ctx.sessionManager.getSessionId();
+    sessionManager = ctx.sessionManager;
     ready = false; halted = false; failedFits = 0; pendingFailure = undefined; config = undefined;
     autoArmed = true; pendingAuto = undefined; autoBoundaryReady = false;
     try {
@@ -50,7 +57,7 @@ export function registerGuard(pi, fixture = {}, guardOptions = {}) {
     const automaticCompactionEnabled = pi.getSettings().compaction?.enabled !== false;
     selectedModelId = ctx.model?.id;
     sourceModel = selectedModelId ? ctx.modelRegistry.find('openrouter', selectedModelId) : undefined;
-    capped = ['Ext-B', 'Int-B-Hard'].includes(strategy);
+    capped = ['auto-hard', 'model-hard'].includes(strategy);
     ready = capped ? hardSettingsReady(ctx.model) && allowedModel(ctx.model) && sourceModel?.api === 'openai-completions' && sourceModel.baseUrl === baseUrl
       : ctx.model?.provider !== 'guarded-openrouter';
     pi.appendEntry('context-compaction-config', { ...config.values, sources: config.sources, automaticCompactionEnabled,
@@ -93,7 +100,7 @@ export function registerGuard(pi, fixture = {}, guardOptions = {}) {
     const firstUser = branch.find(e => e.type === 'message' && e.message.role === 'user');
     const projected = ctx.sessionManager.buildSessionProjection().entries.filter(e => e.sourceEntry.id !== error?.id);
     const targets = error && firstUser && failure.reason === 'oversize' && failedFits < config.values.maxOverflowRetries
-      ? oldestEviction(projected, firstUser.id, config.values.keepRecentEvents) : null;
+      ? oldestEviction(projected, firstUser.id, newestActiveGroupSize(projected)) : null;
     if (!targets) {
       halted = true;
       return { entries: [...event.entries, { type: 'custom', customType: 'context-cap-exhausted',
@@ -150,10 +157,31 @@ export function registerGuard(pi, fixture = {}, guardOptions = {}) {
           failedFits++; pendingFailure = { task, reason: 'unsupported', units: null };
           throw new Error('CONTEXT_BUDGET unsupported request content');
         }
-        if (task && guardOptions.enableAuto && strategy === 'Ext-B' && autoArmed && units >= Math.ceil(budget * config.values.autoTriggerRatio)) {
-          record(units, 'auto-trigger');
-          autoArmed = false; pendingAuto = { units };
-          throw new Error('CONTEXT_AUTO_COMPACT');
+        if (task) {
+          // Fail closed before any other decision: a capped task request with an unpaired native projection is never sent.
+          const problem = pairingProblem(sessionManager.buildSessionProjection().entries);
+          if (problem) {
+            record(null, 'unsupported');
+            pi.appendEntry('context-projection-unsafe', { reason: problem });
+            halted = true;
+            throw new Error(`CONTEXT_BUDGET unsafe projection: ${problem}`);
+          }
+        }
+        if (task && guardOptions.enableAuto && strategy === 'auto-hard' && autoArmed && units >= Math.ceil(budget * config.values.autoTriggerRatio)) {
+          let feasible;
+          try { feasible = autoFeasible(); }
+          catch {
+            halted = true;
+            pi.appendEntry('context-projection-unsafe', { reason: 'projection-error' });
+            throw new Error('CONTEXT_BUDGET unsafe projection: projection-error');
+          }
+          if (feasible) {
+            record(units, 'auto-trigger');
+            autoArmed = false; pendingAuto = { units };
+            throw new Error('CONTEXT_AUTO_COMPACT');
+          }
+          // Nothing older can be summarized yet: stay armed and re-check as history grows; no halt and no disarm.
+          pi.appendEntry('context-auto-deferred', { units, budget, keepRecentEvents: config.values.keepRecentEvents });
         }
         if (units > budget) {
           record(units, 'blocked');

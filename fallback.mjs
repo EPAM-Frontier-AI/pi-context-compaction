@@ -25,3 +25,37 @@ export function oldestEviction(projectedEntries, initialUserId, keepRecentEvents
   }
   return null;
 }
+
+// Protected newest active group: the newest assistant call batch and every event after it, so all of its results and any
+// later projected non-tool message are kept. With no tool batch, only the last event is protected. The initial instruction
+// is protected separately by oldestEviction; the retained-ten rule is not used.
+export function newestActiveGroupSize(projectedEntries) {
+  const visible = projectedEntries.filter(e => e?.sourceEntry?.id && Array.isArray(e.messages) && e.messages.length);
+  if (!visible.length) return 0;
+  const owner = visible.findLastIndex(e => e.messages[0]?.role === 'assistant' && Array.isArray(e.messages[0].content) &&
+    e.messages[0].content.some(c => c.type === 'toolCall'));
+  return owner < 0 ? 1 : visible.length - owner;
+}
+
+// Strict native pairing check on the projection that a capped request would dispatch. Any duplicate or missing id,
+// unanswered call or orphan result makes the projection unsafe; it is refused rather than sent or left to later checks.
+export function pairingProblem(projectedEntries) {
+  const calls = new Set(), answers = new Set();
+  for (const entry of projectedEntries) {
+    for (const m of entry.messages ?? []) {
+      if (m.role === 'assistant' && Array.isArray(m.content)) for (const c of m.content) if (c.type === 'toolCall') {
+        if (!c.id) return 'missing-id';
+        if (calls.has(c.id)) return 'duplicate-call';
+        calls.add(c.id);
+      }
+      if (m.role === 'toolResult') {
+        if (!m.toolCallId) return 'missing-id';
+        if (answers.has(m.toolCallId)) return 'duplicate-result';
+        answers.add(m.toolCallId);
+      }
+    }
+  }
+  for (const id of answers) if (!calls.has(id)) return 'orphan-result';
+  for (const id of calls) if (!answers.has(id)) return 'unanswered-call';
+  return null;
+}

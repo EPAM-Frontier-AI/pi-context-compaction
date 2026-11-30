@@ -5,7 +5,7 @@ import { oldestEviction } from './fallback.mjs';
 // Native summary helper with a pairing-safe, exact recent-event split.
 export function registerAuto(pi, control) {
   pi.on('session_before_compact', async (event, ctx) => {
-    if (!['Ext-B', 'Int-B-Hard'].includes(control.getConfig()?.values.strategy)) return;
+    if (!['auto-hard', 'model-hard'].includes(control.getConfig()?.values.strategy)) return;
     try {
       const config = control.getConfig().values;
       const initial = ctx.sessionManager.getBranch().find(e => e.type === 'message' && e.message.role === 'user');

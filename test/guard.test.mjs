@@ -9,7 +9,22 @@ const pkg = process.env.PI_PACKAGE_DIR;
 if (!pkg) throw new Error('Set PI_PACKAGE_DIR to installed Pi 1.7.0');
 assert.equal(JSON.parse(readFileSync(resolve(pkg, 'package.json'), 'utf8')).version, '1.7.0');
 const root = resolve(import.meta.dirname, '..');
-function run({ strategy = 'Int-B-Hard', budget = 10000, prompt = 'Complete the task.', load = true, scenario = '', size = 4000, pad = 0,
+// Paired-integrity check on a serialized request body (Pi's OpenAI-completions serializer output).
+function assertAdjacency(messages) {
+  let pending = null;
+  for (const m of messages) {
+    if (m.role === 'tool') {
+      assert.ok(pending?.has(m.tool_call_id), `orphan tool result ${m.tool_call_id}`);
+      pending.delete(m.tool_call_id);
+      continue;
+    }
+    assert.ok(!pending || pending.size === 0, 'assistant tool calls must be answered immediately');
+    pending = m.role === 'assistant' && m.tool_calls ? new Set(m.tool_calls.map(c => c.id)) : null;
+  }
+  assert.ok(!pending || pending.size === 0, 'trailing tool calls lack results');
+}
+
+function run({ strategy = 'model-hard', budget = 10000, prompt = 'Complete the task.', load = true, scenario = '', size = 4000, pad = 0,
   nativeAuto = false, model = 'openai/gpt-6-luna', combined = false, routePin = false, agentConfig, flags = [], cacheWarm = 'off' }) {
   const dir = mkdtempSync(resolve(import.meta.dirname, '.offline-'));
   try {
@@ -42,7 +57,7 @@ function run({ strategy = 'Int-B-Hard', budget = 10000, prompt = 'Complete the t
 }
 
 test('guarded route sends literal OpenRouter model and auth only when local budget fits', () => {
-  for (const strategy of ['Int-B-Hard', 'Ext-B']) {
+  for (const strategy of ['model-hard', 'auto-hard']) {
     const result = run({ strategy });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.fetch.length, 1, `${result.stderr}\n${result.stdout}`);
@@ -117,16 +132,16 @@ test('a mid-run switch to another guarded model is also stopped', () => {
 
 test('model can collapse a paired event range and retrieve its original archived result', () => {
   const result = run({ budget: 20000, scenario: 'selective' });
-  assert.equal(result.fetch.length, 5, `${result.stderr}\n${result.stdout}`);
+  assert.equal(result.fetch.length, 4, `${result.stderr}\n${result.stdout}`);
   const collapsed = result.entries.find(e => e.type === 'custom' && e.customType === 'context-collapse');
   assert.ok(collapsed && collapsed.data.targets.length === 2);
   assert.equal(result.entries.filter(e => e.type === 'context_edit' && collapsed.data.targets.includes(e.targetId)).length, 2);
   assert.ok(result.entries.some(e => e.type === 'message' && e.message?.role === 'toolResult' &&
     e.message.content?.some(c => c.text?.startsWith('data data'))), 'raw original remains in the session');
-  const postCollapse = JSON.stringify(result.fetch[3].body.messages);
+  const postCollapse = JSON.stringify(result.fetch[2].body.messages);
   assert.match(postCollapse, /Recovered summary/);
   assert.doesNotMatch(postCollapse, /(?:data ){40}/, 'the full old result leaves the projected context');
-  assert.match(JSON.stringify(result.fetch[4].body.messages), /(?:data ){40}/, 'retrieval returns original content');
+  assert.match(JSON.stringify(result.fetch[3].body.messages), /(?:data ){40}/, 'retrieval returns original content');
 });
 
 test('an oversize task evicts oldest events and resumes with initial and recent context intact', () => {
@@ -140,8 +155,11 @@ test('an oversize task evicts oldest events and resumes with initial and recent 
   const eviction = result.entries.find(e => e.type === 'custom' && e.customType === 'context-cap-eviction');
   assert.ok(eviction);
   const before = result.entries.slice(0, result.entries.findIndex(e => e.type === 'message' && e.message?.role === 'assistant' && e.message.stopReason === 'error'));
-  const recent = before.filter(e => e.type === 'message' && e.message?.role !== 'system').slice(-10).map(e => e.id);
-  assert.ok(eviction.data.targets.every(id => !recent.includes(id)), 'last ten visible events are protected');
+  const newest = before.filter(e => e.type === 'message' && e.message?.role !== 'system').at(-1).id;
+  assert.ok(!eviction.data.targets.includes(newest), 'the newest active event is protected');
+  assert.ok(eviction.data.targets.length > 0 && eviction.data.targets.every(id => id !== before[0].id), 'the initial instruction is protected');
+  for (const row of result.fetch) assertAdjacency(row.body.messages);
+  assert.ok(result.fetch.every(row => JSON.stringify(row.body.messages).includes('Complete the task.')), 'initial instruction stays in every dispatched request');
   assert.ok(!result.entries.some(e => e.type === 'custom' && e.customType === 'context-cap-exhausted'));
   const last = result.fetch.at(-1).body;
   const calls = last.messages.flatMap(m => m.tool_calls?.map(c => c.id) ?? []).sort();
@@ -159,7 +177,7 @@ for (const oversized of [false, true]) test(`native ${oversized ? 'oversize' : '
 });
 
 test('three failed fits in either capped strategy terminate with a native marker and no dispatch', () => {
-  for (const strategy of ['Int-B-Hard', 'Ext-B']) {
+  for (const strategy of ['model-hard', 'auto-hard']) {
     const result = run({ strategy, budget: 3000, prompt: 'Initial instruction: solve the task.', scenario: 'fallback' });
     const marker = result.entries.find(e => e.type === 'custom' && e.customType === 'context-cap-exhausted');
     assert.ok(marker, `missing marker: ${result.stderr}\n${result.stdout}`);
@@ -167,6 +185,19 @@ test('three failed fits in either capped strategy terminate with a native marker
     assert.equal(result.fetch.length, 11, 'only legal task requests dispatched');
     assert.ok(result.entries.filter(e => e.type === 'context_edit').length >= 6);
     assert.ok(result.entries.some(e => e.type === 'message' && e.message?.role === 'user' && JSON.stringify(e.message.content).includes('Initial instruction')));
-    for (const record of result.fetch) assert.ok(estimateRequest(record.body) <= 3000);
+    for (const record of result.fetch) {
+      assert.ok(estimateRequest(record.body) <= 3000);
+      assertAdjacency(record.body.messages);
+    }
+  }
+});
+
+test('retired strategy names stop the guarded route with a config error and no dispatch', () => {
+  for (const old of ['Ext-A', 'Ext-B', 'Int-A', 'Int-B-Soft', 'Int-B-Hard']) {
+    const result = run({ strategy: old });
+    assert.equal(result.fetch.length, 0, old);
+    const record = result.entries.find(e => e.type === 'custom' && e.customType === 'context-compaction-config');
+    assert.equal(record?.data.guardReady, false, old);
+    assert.match(String(record?.data.error), /Invalid context strategy/, old);
   }
 });
