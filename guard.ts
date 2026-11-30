@@ -14,7 +14,7 @@ export default function (pi) {
 }
 
 // Optional injection is for a trusted in-process offline test fixture, never env-driven.
-export function registerGuard(pi, fixture = {}) {
+export function registerGuard(pi, fixture = {}, guardOptions = {}) {
   const baseUrl = fixture.baseUrl ?? 'https://openrouter.ai/api/v1';
   for (const name of Object.values(flagKeys)) pi.registerFlag(name, { type: 'string', description: `Context compaction ${name}` });
   const models = IDS.map(id => {
@@ -24,11 +24,19 @@ export function registerGuard(pi, fixture = {}) {
   if (models.some(model => !model || model.api !== 'openai-completions')) {
     throw new Error('CONTEXT_BUDGET missing expected Pi OpenRouter model metadata');
   }
-  let ready = false, capped = false, sessionId, sourceModel, failedFits = 0, pendingFailure, halted = false, config, strategy, budget, lastUnits;
+  let ready = false, capped = false, sessionId, sourceModel, selectedModelId, failedFits = 0, pendingFailure, halted = false, config, strategy, budget, lastUnits;
+  let autoArmed = true, pendingAuto, autoBoundaryReady = false;
   const allowedModel = (model) => model?.provider === 'guarded-openrouter' && IDS.includes(model.id) && model.api === 'openai-completions';
+  const hardSettingsReady = (model) => {
+    const settings = pi.getSettings();
+    const compaction = settings.compaction ?? {};
+    const keepTokens = compaction.modelOverrides?.[`${model?.provider}/${model?.id}`]?.keepRecentTokens ?? compaction.keepRecentTokens ?? 20000;
+    return compaction.enabled === false && settings.cacheWarming === 'off' && (!guardOptions.enableAuto || keepTokens === 0);
+  };
   pi.on('session_start', (_event, ctx) => {
     sessionId = ctx.sessionManager.getSessionId();
     ready = false; halted = false; failedFits = 0; pendingFailure = undefined; config = undefined;
+    autoArmed = true; pendingAuto = undefined; autoBoundaryReady = false;
     try {
       const flags = Object.fromEntries(Object.values(flagKeys).map(name => [name, pi.getFlag(name)]));
       config = loadConfig({ agentDir: getAgentDir(), projectDir: join(ctx.cwd, CONFIG_DIR_NAME),
@@ -40,16 +48,18 @@ export function registerGuard(pi, fixture = {}) {
       return;
     }
     const automaticCompactionEnabled = pi.getSettings().compaction?.enabled !== false;
-    sourceModel = ctx.model?.id ? ctx.modelRegistry.find('openrouter', ctx.model.id) : undefined;
+    selectedModelId = ctx.model?.id;
+    sourceModel = selectedModelId ? ctx.modelRegistry.find('openrouter', selectedModelId) : undefined;
     capped = ['Ext-B', 'Int-B-Hard'].includes(strategy);
-    ready = capped ? !automaticCompactionEnabled && allowedModel(ctx.model) && sourceModel?.api === 'openai-completions' && sourceModel.baseUrl === baseUrl
+    ready = capped ? hardSettingsReady(ctx.model) && allowedModel(ctx.model) && sourceModel?.api === 'openai-completions' && sourceModel.baseUrl === baseUrl
       : ctx.model?.provider !== 'guarded-openrouter';
     pi.appendEntry('context-compaction-config', { ...config.values, sources: config.sources, automaticCompactionEnabled,
       metric: 'utf8-bytes-div4-plus-1600-per-inline-image', guardReady: capped ? ready : null });
     if (!ready) console.error('CONTEXT_BUDGET guard not ready; check provider/model and compaction.enabled=false');
   });
   pi.on('before_agent_start', (_event, ctx) => {
-    if (!ready || halted || (capped && !allowedModel(ctx.model)) || (!capped && ctx.model?.provider === 'guarded-openrouter')) ctx.abort();
+    if (!ready || halted || (capped && (!allowedModel(ctx.model) || ctx.model?.id !== selectedModelId || !hardSettingsReady(ctx.model))) ||
+        (!capped && ctx.model?.provider === 'guarded-openrouter')) ctx.abort();
   });
   pi.on('model_select', (_event, ctx) => {
     if (!capped) {
@@ -57,11 +67,19 @@ export function registerGuard(pi, fixture = {}) {
       return;
     }
     sourceModel = ctx.model?.id ? ctx.modelRegistry.find('openrouter', ctx.model.id) : undefined;
-    if (!allowedModel(ctx.model) || sourceModel?.api !== 'openai-completions' || sourceModel.baseUrl !== baseUrl) {
+    if (!allowedModel(ctx.model) || ctx.model?.id !== selectedModelId || !hardSettingsReady(ctx.model) || sourceModel?.api !== 'openai-completions' || sourceModel.baseUrl !== baseUrl) {
       ready = false; ctx.abort();
     }
   });
   pi.on('agent_before_settle', (event, ctx) => {
+    if (pendingAuto && !autoBoundaryReady) {
+      const error = ctx.sessionManager.getBranch().findLast(e => e.type === 'message' && e.message.role === 'assistant' &&
+        e.message.stopReason === 'error' && e.message.errorMessage?.includes('CONTEXT_AUTO_COMPACT'));
+      if (!error) { halted = true; return; }
+      autoBoundaryReady = true;
+      return { entries: [...event.entries, { type: 'context_edit', targetId: error.id, replacement: null },
+        { type: 'custom', customType: 'context-auto-trigger', data: { units: pendingAuto.units, budgetTokens: budget } }] };
+    }
     if (!pendingFailure || !pendingFailure.task) return;
     const failure = pendingFailure;
     pendingFailure = undefined;
@@ -80,6 +98,21 @@ export function registerGuard(pi, fixture = {}) {
     return { entries: [...event.entries, ...[...targets, error.id].map(targetId => ({ type: 'context_edit', targetId, replacement: null })),
       { type: 'custom', customType: 'context-cap-eviction', data: { targets, failedFits, units: failure.units } }], continue: true };
   });
+  pi.on('agent_settled', async (event, ctx) => {
+    if (!pendingAuto || !autoBoundaryReady) return;
+    pendingAuto = undefined; autoBoundaryReady = false;
+    if (event.aborted) return;
+    const outcome = await new Promise(resolve => ctx.compact({
+      customInstructions: fixture.autoInstructions,
+      onComplete: () => resolve({ ok: true }), onError: error => resolve({ ok: false, message: error.message }),
+    }));
+    if (!outcome.ok || halted) {
+      halted = true;
+      pi.appendEntry('context-auto-failed', { reason: outcome.message ?? 'compaction failed' });
+      return;
+    }
+    pi.sendMessage({ customType: 'context-auto-continue', content: 'Continue the task.', display: false }, { triggerTurn: true });
+  });
   pi.on('session_compact_failed', (event) => {
     if (!pendingFailure || pendingFailure.task) return;
     halted = true;
@@ -91,7 +124,7 @@ export function registerGuard(pi, fixture = {}) {
   pi.registerProvider('guarded-openrouter', {
     baseUrl, apiKey: '$OPENROUTER_API_KEY', api: 'openai-completions', models,
     streamSimple(model, context, options) {
-      if (!capped || halted || !ready || !IDS.includes(model.id) || model.api !== 'openai-completions' || model.baseUrl !== baseUrl || sourceModel?.id !== model.id) {
+      if (!capped || halted || !ready || !hardSettingsReady(model) || model.id !== selectedModelId || !IDS.includes(model.id) || model.api !== 'openai-completions' || model.baseUrl !== baseUrl || sourceModel?.id !== model.id) {
         throw new Error('CONTEXT_BUDGET unsupported or unready guarded route');
       }
       // Use Pi's resolved original model metadata, including provider/model routing overrides.
@@ -109,11 +142,19 @@ export function registerGuard(pi, fixture = {}) {
           failedFits++; pendingFailure = { task, reason: 'unsupported', units: null };
           throw new Error('CONTEXT_BUDGET unsupported request content');
         }
+        if (task && guardOptions.enableAuto && strategy === 'Ext-B' && autoArmed && units >= Math.ceil(budget * config.values.autoTriggerRatio)) {
+          autoArmed = false; pendingAuto = { units };
+          throw new Error('CONTEXT_AUTO_COMPACT');
+        }
         if (units > budget) {
           failedFits++; pendingFailure = { task, reason: 'oversize', units };
           throw new Error(`CONTEXT_BUDGET exceeded: ${units} > ${budget} local units`);
         }
-        if (task) { failedFits = 0; pendingFailure = undefined; lastUnits = units; }
+        failedFits = 0; pendingFailure = undefined;
+        if (task) {
+          lastUnits = units;
+          if (units < Math.ceil(budget * config.values.autoTriggerRatio)) autoArmed = true;
+        }
         return final;
       } });
     },

@@ -1,6 +1,6 @@
 // Explicitly injected into the native client; never reaches a network.
 import { appendFileSync } from 'node:fs';
-let calls = 0;
+let calls = 0, taskCalls = 0;
 let selectedResult;
 export async function offlineFetch(input, init) {
   const request = input instanceof Request ? input : new Request(input, init);
@@ -11,12 +11,15 @@ export async function offlineFetch(input, init) {
   calls++;
   const bodyObject = JSON.parse(body);
   const summary = JSON.stringify(bodyObject.messages).includes('You are a context summarization assistant');
-  const name = process.env.TEST_SCENARIO === 'fallback' && calls <= 11 ? 'build_history'
+  if (!summary) taskCalls++;
+  const name = process.env.TEST_SCENARIO === 'auto-two' && taskCalls <= 22 && !summary ? 'build_history'
+    : ['fallback', 'auto', 'manual-hard'].includes(process.env.TEST_SCENARIO) && calls <= 11 && !summary ? 'build_history'
+    : process.env.TEST_SCENARIO === 'manual-hard' && calls === 12 && !summary ? 'request_summary'
     : process.env.TEST_SCENARIO === 'selective' && calls === 1 ? 'build_history'
     : process.env.TEST_SCENARIO === 'selective' && calls === 2 ? 'context_catalog'
     : process.env.TEST_SCENARIO === 'selective' && calls === 3 ? 'collapse_context'
     : process.env.TEST_SCENARIO === 'selective' && calls === 4 ? 'retrieve_context'
-    : process.env.TEST_SCENARIO === 'switch' && calls === 1 ? 'switch_model'
+    : ['switch', 'switch-alias'].includes(process.env.TEST_SCENARIO) && calls === 1 ? 'switch_model'
     : process.env.TEST_SCENARIO === 'summary' && !summary && calls === 1 ? 'build_history'
     : process.env.TEST_SCENARIO === 'summary' && !summary && calls === 2 ? 'request_summary' : null;
   const tool = name !== null;

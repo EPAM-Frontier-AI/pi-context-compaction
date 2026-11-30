@@ -9,9 +9,11 @@ export default function (pi) {
   registerGuard(pi, { fetch: offlineFetch, baseUrl: 'http://127.0.0.1:9/v1' });
   if (process.env.TEST_SCENARIO === 'selective') registerSelective(pi);
   pi.on('before_provider_request', (_event, ctx) => appendFileSync(process.env.TEST_PROVIDER_EVENTS, JSON.stringify({ provider: ctx.model?.provider }) + '\n'));
-  if (process.env.TEST_SCENARIO === 'switch') pi.registerTool({ name: 'switch_model', label: 'Switch model', description: 'Exercise model switch.', parameters: Type.Object({}),
+  if (['switch', 'switch-alias'].includes(process.env.TEST_SCENARIO)) pi.registerTool({ name: 'switch_model', label: 'Switch model', description: 'Exercise model switch.', parameters: Type.Object({}),
     async execute(_id, _params, _signal, _update, ctx) {
-      const model = ctx.modelRegistry.find('openrouter', 'openai/gpt-6-luna');
+      const model = process.env.TEST_SCENARIO === 'switch-alias'
+        ? ctx.modelRegistry.find('guarded-openrouter', 'deepseek/deepseek-v4.1-flash-1017')
+        : ctx.modelRegistry.find('openrouter', 'openai/gpt-6-luna');
       if (!model || !await pi.setModel(model)) throw new Error('test switch failed');
       return { content: [{ type: 'text', text: 'Switched.' }], details: {} };
     } });

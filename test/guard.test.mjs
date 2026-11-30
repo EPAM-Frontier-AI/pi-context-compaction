@@ -10,14 +10,14 @@ if (!pkg) throw new Error('Set PI_PACKAGE_DIR to installed Pi 1.7.0');
 assert.equal(JSON.parse(readFileSync(resolve(pkg, 'package.json'), 'utf8')).version, '1.7.0');
 const root = resolve(import.meta.dirname, '..');
 function run({ strategy = 'Int-B-Hard', budget = 10000, prompt = 'Complete the task.', load = true, scenario = '', size = 4000, pad = 0,
-  nativeAuto = false, model = 'openai/gpt-6-luna', combined = false, routePin = false, agentConfig, flags = [] }) {
+  nativeAuto = false, model = 'openai/gpt-6-luna', combined = false, routePin = false, agentConfig, flags = [], cacheWarm = 'off' }) {
   const dir = mkdtempSync(resolve(import.meta.dirname, '.offline-'));
   try {
     const agent = resolve(dir, 'agent'), sessions = resolve(dir, 'sessions'), trace = resolve(dir, 'fetch.jsonl'), events = resolve(dir, 'events.jsonl');
     mkdirSync(agent); mkdirSync(sessions);
     if (agentConfig) writeFileSync(resolve(agent, 'context-compaction.json'), JSON.stringify(agentConfig));
     writeFileSync(resolve(agent, 'settings.json'), JSON.stringify({
-      extensions: load ? [resolve(import.meta.dirname, 'guard-fixture.ts')] : [], cacheWarming: 'off', retry: { enabled: false }, compaction: { enabled: nativeAuto, keepRecentTokens: 20 },
+      extensions: load ? [resolve(import.meta.dirname, 'guard-fixture.ts')] : [], cacheWarming: cacheWarm, retry: { enabled: false }, compaction: { enabled: nativeAuto, keepRecentTokens: 20 },
     }));
     // Even an unexpected native-provider fallback has only a local, closed endpoint.
     writeFileSync(resolve(agent, 'models.json'), JSON.stringify({ providers: { openrouter: { baseUrl: 'http://127.0.0.1:9/v1',
@@ -85,6 +85,8 @@ test('guard absent, invalid strategy or over-budget input never dispatches', () 
   assert.equal(missing.fetch.length, 0);
   const bad = run({ strategy: 'typo' });
   assert.equal(bad.fetch.length, 0);
+  const warming = run({ cacheWarm: 'idle' });
+  assert.equal(warming.fetch.length, 0, 'capped route requires cache warming off');
   const conflicting = run({ nativeAuto: true });
   assert.equal(conflicting.fetch.length, 0);
   assert.ok(conflicting.entries.some(e => e.type === 'custom' && e.customType === 'context-compaction-config' && e.data.guardReady === false));
@@ -105,6 +107,12 @@ test('a mid-run switch away from the guarded provider aborts before any unguarde
   assert.ok(result.entries.some(e => e.type === 'model_change' && e.provider === 'openrouter'));
   assert.ok(!result.events.some(e => e.provider === 'openrouter'), 'no native provider request reached its payload hook');
   assert.ok(result.entries.filter(e => e.type === 'message' && e.message?.role === 'assistant' && e.message.provider === 'openrouter').every(e => e.message.stopReason === 'aborted'));
+});
+
+test('a mid-run switch to another guarded model is also stopped', () => {
+  const result = run({ scenario: 'switch-alias' });
+  assert.equal(result.fetch.length, 1, 'no second request is dispatched');
+  assert.ok(result.entries.some(e => e.type === 'model_change' && e.provider === 'guarded-openrouter' && e.modelId === 'deepseek/deepseek-v4.1-flash-1017'));
 });
 
 test('model can collapse a paired event range and retrieve its original archived result', () => {
