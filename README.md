@@ -35,7 +35,7 @@ export PI_PACKAGE_DIR=/absolute/path/to/node_modules/@earendil-works/pi-coding-a
 npm test
 ```
 
-The tests validate the installed package's version, load this extension using Pi, and launch the real Pi CLI in `--print --mode json` with an **in-process scripted provider** that makes no network calls. They check a sibling-call rejection, native summary ordering and continued task request in success/failure cases. They are not an inference or Harbor integration proof.
+The tests validate the installed package's version, load this extension using Pi, and launch the real Pi CLI in `--print --mode json` with an **in-process scripted provider** that makes no network calls. They check a sibling-call rejection, native summary ordering and continued task request in success/failure cases. Abort and compaction-cancellation paths are covered only by simulated handler calls, not real Pi cancellation. Queued steering and follow-up while a request is pending are unverified. These tests are not an inference or Harbor integration proof.
 
 ## Native Harbor 0.27.0 sketch
 
