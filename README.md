@@ -63,9 +63,27 @@ DeepSeek passed **16 of 30 either way**, for about half the cost with model mana
 
 **Across all three budgets**, model management was cheaper in 11 of 12 comparisons, but those savings can’t be credited to model-written summaries alone. All four models passed more at 32K than at 8K under both strategies. These budgets measure request size in local units, not provider tokens.
 
-**Without a hard cap**, models successfully summarized a passage only once in 360 attempts with warnings enabled. Scores went both ways. Haiku’s 16K warning group passed 73% versus 90% without warnings, with one timeout. We can’t attribute that drop to the warning.
+**Without a hard cap**, warning the models didn’t consistently improve scores. Haiku’s 16K warning group passed 73% versus 90% without warnings, with one timeout. We can’t attribute that drop to the warning.
 
-One caution: in a separate 32K test, Inkling 2 Mini (`openrouter/thinkingmachines/inkling-2-mini`) repeated event IDs until its output ran out in 19 of 30 attempts. It passed **7** with model management versus **20** with automatic summaries. We don’t yet know what triggered the repetition.
+### Model behaviour: when did they choose to summarize?
+
+**Without a hard cap or a timing hint, none of the four models tried to summarize in 120 runs.** With warnings but still no cap, they tried eight times across 360 runs. Only one call succeeded.
+
+Under a hard cap, Haiku used the tool most often. Each budget column below counts **runs with at least one successful model-written summary, out of 30**. The last column counts individual tool calls across the tested budgets: a model could try more than once in a run.
+
+| Model | 8K | 16K | 32K | Successful calls / calls made |
+|---|---:|---:|---:|---:|
+| GLM 5.3 Flash | 1 | 0 | 0 | 1 / 1 |
+| Luna | 0 | 2 | 0 | 3 / 5 |
+| DeepSeek V4.1 Flash | 1 | 3 | 1 | 6 / 29 |
+| Haiku 5.5 | **9** | 2 | 1 | **26 / 43** |
+| Inkling 2 Mini (32K only) | Not tested | Not tested | 1 | 1 / 7 |
+
+**How full was the conversation?** Across the four models tested at all three budgets, only 20 of 360 runs had a successful model-written summary. In **18 of those 20**, the request that prompted the first successful summary was already using **at least 90% of the local budget**. At 8K, Haiku wrote 22 summaries across nine runs; its first came at a median of **98% full**. The tool instructions said to consider summarizing at about 85%, so this shows when the models acted *with that guidance*, not a threshold they independently preferred.
+
+Inkling 2 Mini (`openrouter/thinkingmachines/inkling-2-mini`) behaved differently in its separate 32K test: it repeated event IDs until its output ran out in 19 of 30 runs. It passed **7** with model management versus **20** with automatic summaries. We don’t yet know what triggered the repetition.
+
+[First-summary timing](https://github.com/EPAM-Frontier-AI/eval-runs/blob/9952436ea74da915e6e90db0dcec9dfaeefd30bc/experiments/pi-context-compaction/172/synthesis/FIRST-COMPACTION-HARD.json) · [Tool-call counts](https://github.com/EPAM-Frontier-AI/eval-runs/blob/9952436ea74da915e6e90db0dcec9dfaeefd30bc/experiments/pi-context-compaction/172/synthesis/MATRIX.json) · [Separate Inkling results](https://github.com/EPAM-Frontier-AI/eval-runs/blob/9952436ea74da915e6e90db0dcec9dfaeefd30bc/experiments/pi-context-compaction/172/stage2/INKLING-32000-INTERIM.md) (private).
 
 **What about longer tasks?** When debugging across several modules, remembering an error from the first hour might decide whether the fix works. On tasks like that, choosing what to keep could improve completion, not just cost. These ten tasks don’t establish that. We’d test it on longer jobs that need earlier clues, giving both strategies the same budget.
 
