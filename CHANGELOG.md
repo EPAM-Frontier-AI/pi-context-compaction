@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Document the [Terminal-Bench experiment results](README.md#experiment-results): hard-cap pass counts and costs, warning-arm outcomes, and the repeated-ID failure. Distinguish the measured Haiku variant from the models supported on `main`. No strategy or default changed.
+
 - Add an offline, test-only Pi 1.7 serializer and eviction feasibility spike; it is not a provider-token cap or a deployable guard.
 - Add an experimental unified entry point, selective collapse/retrieve tools, soft warnings, local-budget guarded modes and native-summary fallback with Pi-style configuration and preserved OpenRouter routing. Record privacy-safe local request checks; native Harbor commissioning exercised the guarded mechanisms, with provider rate limits reported separately.
 - Make the unified strategy default `off` (opt-in). `off` and `auto-hard` expose no selective tools; `timing` exposes only its v1 `compact_context`. The model-managed strategies are `model`, `model-soft` and `model-hard`; see README for the paper-inspired study-label mapping.
