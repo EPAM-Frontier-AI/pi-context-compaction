@@ -87,7 +87,7 @@ Inkling 2 Mini (`openrouter/thinkingmachines/inkling-2-mini`) behaved differentl
 
 **What about longer tasks?** When debugging across several modules, remembering an error from the first hour might decide whether the fix works. On tasks like that, choosing what to keep could improve completion, not just cost. These ten tasks don’t establish that. We’d test it on longer jobs that need earlier clues, giving both strategies the same budget.
 
-The idea draws on [*Letting Models Manage Their Own Context*](https://arxiv.org/abs/2611.34147); this is a Pi experiment, not a replication. The [full report with model IDs, scores and uncertainty](https://github.com/EPAM-Frontier-AI/eval-foundry/blob/907d54ed1dbbbbbc93a96f8cf6306000527b54c5/docs/evidence/172-pi-context-compaction-report.md) and [per-task results](https://github.com/EPAM-Frontier-AI/eval-runs/tree/9952436ea74da915e6e90db0dcec9dfaeefd30bc/experiments/pi-context-compaction/172/synthesis) are in private companion repositories.
+The idea draws on [*Letting Models Manage Their Own Context*](https://arxiv.org/abs/2611.34147); this is a Pi experiment recreating the approach, not a replication.
 
 ## Compatibility and development
 
