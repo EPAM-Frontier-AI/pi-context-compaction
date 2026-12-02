@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Rewrite the README around trying, installing and removing the native Git package. Explain experimental results without requiring the raw score tables. Replace the commissioning-era guard status document with a [hard-budget setup guide](docs/hard-budgets.md) and declare the host-provided Pi AI peer dependency. No strategy or default changed.
+
 - Document the [Terminal-Bench experiment results](README.md#experiment-results): hard-cap pass counts and costs, warning-arm outcomes, and the repeated-ID failure. Distinguish the measured Haiku variant from the models supported on `main`. No strategy or default changed.
 
 - Add an offline, test-only Pi 1.7 serializer and eviction feasibility spike; it is not a provider-token cap or a deployable guard.

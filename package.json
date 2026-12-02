@@ -3,9 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Model-requested native Pi context compaction",
+  "description": "Opt-in model-driven and automatic context compaction for Pi",
   "pi": { "extensions": ["./context.ts"] },
   "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
     "typebox": "*"
   },
