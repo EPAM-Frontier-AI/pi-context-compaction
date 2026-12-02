@@ -23,7 +23,7 @@ pi remove git:github.com/EPAM-Frontier-AI/pi-context-compaction
 |---|---|
 | Let the model decide what to summarize and when | `model`. Pi’s own automatic compaction remains available if enabled. |
 | Remind the model when the conversation gets long | `model-soft`. Set a warning with e.g. `--compaction-warning 16000`; this is not a limit. |
-| Limit the size of each request | `auto-hard` lets Pi summarize; `model-hard` lets the model choose. Both need the [OpenRouter budget setup](docs/hard-budgets.md). |
+| Limit the size of each request | `auto-hard` lets Pi summarize; `model-hard` lets the model choose. |
 
 ## Experiment results
 
@@ -57,7 +57,7 @@ DeepSeek passed **16 of 30 either way**, for about half the cost with model mana
 - GLM 5.3 Flash: `openrouter/z-ai/glm-5.3-flash`
 - Luna: `openrouter/openai/gpt-6-luna`
 - DeepSeek V4.1 Flash: `openrouter/deepseek/deepseek-v4.1-flash-1017`
-- Haiku 5.5: `openrouter/anthropic/claude-haiku-5.5` ([experimental guard revision](https://github.com/EPAM-Frontier-AI/pi-context-compaction/tree/532cefc6ce71567d6300368d4f4111267f20cc7f), not supported by the guard on `main`)
+- Haiku 5.5: `openrouter/anthropic/claude-haiku-5.5`, not supported by the guard on `main`)
 
 </details>
 
@@ -82,8 +82,6 @@ Under a hard cap, Haiku used the tool most often. Each budget column below count
 **How full was the conversation?** Across the four models tested at all three budgets, only 20 of 360 runs had a successful model-written summary. In **18 of those 20**, the request that prompted the first successful summary was already using **at least 90% of the local budget**. At 8K, Haiku wrote 22 summaries across nine runs; its first came at a median of **98% full**. The tool instructions said to consider summarizing at about 85%, so this shows when the models acted *with that guidance*, not a threshold they independently preferred.
 
 Inkling 2 Mini (`openrouter/thinkingmachines/inkling-2-mini`) behaved differently in its separate 32K test: it repeated event IDs until its output ran out in 19 of 30 runs. It passed **7** with model management versus **20** with automatic summaries. We don’t yet know what triggered the repetition.
-
-[First-summary timing](https://github.com/EPAM-Frontier-AI/eval-runs/blob/9952436ea74da915e6e90db0dcec9dfaeefd30bc/experiments/pi-context-compaction/172/synthesis/FIRST-COMPACTION-HARD.json) · [Tool-call counts](https://github.com/EPAM-Frontier-AI/eval-runs/blob/9952436ea74da915e6e90db0dcec9dfaeefd30bc/experiments/pi-context-compaction/172/synthesis/MATRIX.json) · [Separate Inkling results](https://github.com/EPAM-Frontier-AI/eval-runs/blob/9952436ea74da915e6e90db0dcec9dfaeefd30bc/experiments/pi-context-compaction/172/stage2/INKLING-32000-INTERIM.md) (private).
 
 **What about longer tasks?** When debugging across several modules, remembering an error from the first hour might decide whether the fix works. On tasks like that, choosing what to keep could improve completion, not just cost. These ten tasks don’t establish that. We’d test it on longer jobs that need earlier clues, giving both strategies the same budget.
 
