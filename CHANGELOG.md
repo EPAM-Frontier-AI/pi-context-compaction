@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- List the extension’s tools before installation, report archive retrieval alongside NVIDIA’s NOOA findings, and explain how [native compaction affects access to older messages](docs/history-access.md). Documentation only.
+
 - Add [model behaviour](README.md#model-behaviour-when-did-they-choose-to-summarize) to the experiment results: how often each model tried to summarize, how often it succeeded, and how full the context was at its first successful summary.
 
 - Rewrite the README around trying, installing and removing the native Git package. Explain experimental results without requiring the raw score tables. Replace the commissioning-era guard status document with a [hard-budget setup guide](docs/hard-budgets.md) and declare the host-provided Pi AI peer dependency. No strategy or default changed.

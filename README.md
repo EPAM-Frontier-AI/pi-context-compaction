@@ -1,6 +1,14 @@
 # Pi context compaction
 
-Give your coding agent a choice about what to remember. Say Pi has just fixed a build: the error and the fix still matter, but the next step probably doesn’t need 200 lines of compiler output. With this extension, the model can replace that stretch of conversation with a note. If it needs the exact error later, it can look up the original. The saved session stays intact.
+Let your coding agent summarize a stretch of conversation without deleting the original from its Pi session. For example, it can keep a note about a build fix instead of sending 200 lines of compiler output on every request.
+
+| Tool the model can call | What it does | Available in |
+|---|---|---|
+| `collapse_context(start_id, end_id, summary)` | Replaces a range of **active** messages with a model-written note listing the original message IDs. | `model`, `model-soft`, `model-hard` |
+| `retrieve_context(id)` | Returns one message previously archived by `collapse_context` on this session branch. Long text may be truncated. It doesn’t search history or unpack Pi’s native summaries. | Same three modes |
+| `compact_context()` | Asks Pi to run its native summarizer. The model chooses **when**, not which messages or what the summary says. | Legacy `timing` strategy in model mode |
+
+`off` and `auto-hard` add no model-callable tools. `/context-compaction` is a command **you** type to inspect the settings. If Pi later summarizes the model’s note, the list of IDs can disappear from view even though the originals remain saved. See [how history access works in Pi, Cursor and Claude Code](docs/history-access.md).
 
 ## Install and try it
 
@@ -82,6 +90,10 @@ Under a hard cap, Haiku used the tool most often. Each budget column below count
 **How full was the conversation?** Across the four models tested at all three budgets, only 20 of 360 runs had a successful model-written summary. In **18 of those 20**, the request that prompted the first successful summary was already using **at least 90% of the local budget**. At 8K, Haiku wrote 22 summaries across nine runs; its first came at a median of **98% full**. The tool instructions said to consider summarizing at about 85%, so this shows when the models acted *with that guidance*, not a threshold they independently preferred.
 
 Inkling 2 Mini (`openrouter/thinkingmachines/inkling-2-mini`) behaved differently in its separate 32K test: it repeated event IDs until its output ran out in 19 of 30 runs. It passed **7** with model management versus **20** with automatic summaries. We don’t yet know what triggered the repetition.
+
+**Did they look anything up afterward?** In the 870 runs with the retrieval tool available, models wrote 38 successful summaries and made **zero retrieval calls**. In other words, 0 of 38 summaries had an original reopened through the tool. Most runs never produced a summary to reopen. That tells us what happened on these tasks, not whether retrieval would help on a longer one.
+
+**How does that compare with NVIDIA’s research?** In NOOA, models *did* revisit archived material. [Figure 6](https://arxiv.org/html/2611.34147#S5.F6) reports the share of **compaction calls**, not runs, whose contents were later retrieved: **19%** for GPT-6.1 Sol, **7%** for Kimi K3, **3%** for DeepSeek V4 Pro and **14%** for Claude Opus 5.5. The authors call these lower bounds and flag Opus’s estimate as noisy because it rarely compacted. Timing also depended on instructions: at 128K, Kimi’s median first compaction moved from **84% full with the 85% hint to 29% without it** ([Figure 8](https://arxiv.org/html/2611.34147#S6.F8)). Our models, tasks, budgets and APIs were different. In particular, our unhinted runs had no artificial cap; they aren’t a repeat of NVIDIA’s same-budget timing test.
 
 **What about longer tasks?** When debugging across several modules, remembering an error from the first hour might decide whether the fix works. On tasks like that, choosing what to keep could improve completion, not just cost. These ten tasks don’t establish that. We’d test it on longer jobs that need earlier clues, giving both strategies the same budget.
 
