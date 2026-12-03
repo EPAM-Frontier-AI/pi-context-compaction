@@ -8,7 +8,7 @@ Let your coding agent summarize a stretch of conversation without deleting the o
 | `retrieve_context(id)` | Returns one message previously archived by `collapse_context` on this session branch. Long text may be truncated. It doesn’t search history or unpack Pi’s native summaries. | Same three modes |
 | `compact_context()` | Asks Pi to run its native summarizer. The model chooses **when**, not which messages or what the summary says. | Legacy `timing` strategy in model mode |
 
-`off` and `auto-hard` add no model-callable tools. `/context-compaction` is a command **you** type to inspect the settings. If Pi later summarizes the model’s note, the list of IDs can disappear from view even though the originals remain saved. See [how history access works in Pi, Cursor and Claude Code](docs/history-access.md).
+`off` and `auto-hard` add no model-callable tools. `/context-compaction` is a command **you** type to inspect the settings. If Pi later summarizes the model’s note, the list of IDs can disappear from view even though the originals remain saved. See [how history access works in Pi, Cursor and Claude Code](docs/history-access.md) and the [planned improvements](issues/BACKLOG.md).
 
 ## Install and try it
 
