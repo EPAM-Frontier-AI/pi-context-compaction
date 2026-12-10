@@ -61,6 +61,12 @@ test('model can collapse and retrieve on every provider kind', () => {
   }
 });
 
+test('the collapse tool tells the model the labels are not its own, and the README says models may copy them', () => {
+  const result = run('model');
+  const tool = (result.fetch[0].body.tools ?? []).find(t => (t.name ?? t.function?.name) === 'collapse_context');
+  assert.match(JSON.stringify(tool), /labels are added by the plugin[^"]*never write an \[id:…\] label in your own replies/);
+});
+
 test('labels appear only for model strategies; the protected initial instruction stays unlabelled', () => {
   for (const strategy of [undefined, 'off']) assert.doesNotMatch(body(run(strategy).fetch[0]), /\[id:/);
   for (const provider of KINDS) {
@@ -200,10 +206,10 @@ const capEntries = result => custom(result, 'context-cap-compaction');
 const compactions = result => result.entries.filter(e => e.type === 'compaction');
 const index = (result, predicate) => result.entries.findIndex(predicate);
 
-test('the cap compacts once when a run settles past it, with Pi\'s summary, then the task continues (both providers, plain use and model-soft)', () => {
+test('the cap compacts once when a run settles past it, with Pi\'s summary, and sends nothing after it (both providers, plain use and model-soft)', () => {
   for (const provider of KINDS) {
     for (const strategy of ['off', 'model-soft']) {
-      const result = run(strategy, { ...GROW, provider, warn: 100000, plan: 'b,b,b,b,f,f' });
+      const result = run(strategy, { ...GROW, provider, warn: 100000, plan: 'b,b,b,b,f' });
       const note = `${provider} ${strategy}\n${result.stderr}`;
       assert.equal(compactions(result).length, 1, note);
       const [entry] = capEntries(result);
@@ -215,42 +221,48 @@ test('the cap compacts once when a run settles past it, with Pi\'s summary, then
       assert.equal(entry.tokensBefore, compaction.tokensBefore, 'the same number Pi reports');
       assert.equal(entry.firstKeptEntryId, compaction.firstKeptEntryId, 'Pi\'s own firstKeptEntryId');
       // never mid-turn: the entry follows a final assistant answer, never a tool call or a tool result
-      const before = result.entries[index(result, e => e.type === 'compaction') - 1];
-      assert.equal(before.message.role, 'assistant');
-      assert.equal(before.message.stopReason, 'stop');
-      // the task continued after the compaction, in a new turn
-      const after = result.entries.slice(index(result, e => e.type === 'compaction'));
-      assert.ok(after.some(e => e.type === 'custom_message' && e.customType === 'context-cap-continue'), note);
-      assert.ok(after.some(e => e.type === 'message' && e.message.role === 'assistant' && e.message.stopReason === 'stop'), note);
-      assert.equal(taskRequests(result).length, 6);
+      const at = index(result, e => e.type === 'compaction');
+      assert.equal(result.entries[at - 1].message.role, 'assistant');
+      assert.equal(result.entries[at - 1].message.stopReason, 'stop');
+      // the run was over, so there is nothing to continue: no message and no further request after the compaction
+      assert.equal(result.entries.slice(at).filter(e => e.type === 'message' || e.type === 'custom_message').length, 0, note);
+      assert.ok(!result.entries.some(e => e.customType === 'context-cap-continue'));
+      assert.equal(taskRequests(result).length, 5, 'the five requests of the run, none after the compaction');
     }
   }
 });
 
 test('the cap summarizes through Pi, so another extension on session_before_compact still decides the summary', () => {
-  const result = run('off', { ...GROW, plan: 'b,b,b,b,f,f', otherSummary: true });
+  const result = run('off', { ...GROW, plan: 'b,b,b,b,f', otherSummary: true });
   assert.equal(compactions(result)[0]?.summary, 'Summary from another extension.', result.stderr);
   assert.equal(result.fetch.filter(isSummaryRequest).length, 0, 'no summary request was needed');
   assert.equal(capEntries(result)[0].outcome, 'completed');
 });
 
-test('the cap fires again after the context dropped and grew past it once more', () => {
+test('after a compaction the next prompt starts from the smaller context, and the cap fires again if that run settles past it', () => {
   for (const provider of KINDS) {
-    const result = run('off', { ...GROW, provider, plan: 'b,b,b,b,f,b,b,b,b,f,f' });
-    const entries = capEntries(result);
-    assert.deepEqual(entries.map(e => e.outcome), ['completed', 'completed'], `${provider}\n${result.stderr}`);
+    const result = run('off', { ...GROW, provider, followup: true, plan: 'b,b,b,b,f,b,b,b,b,f' });
+    assert.deepEqual(capEntries(result).map(e => e.outcome), ['completed', 'completed'], `${provider}\n${result.stderr}`);
     assert.equal(compactions(result).length, 2);
   }
 });
 
-test('a context that stays over the cap does not loop: one entry per crossing', () => {
-  const result = run('off', { cap: 100, plan: 'b,f,f,f' });
+test('a large system prompt does not make the cap loop: one attempt per settled run, never an extra turn', () => {
+  // Pi's compaction estimate counts messages only; the real context stays over the cap because of the system prompt.
+  const result = run('off', { cap: 3000, size: 70, systemPadding: 6000, followup: true, plan: 'b,f,f' });
+  assert.equal(capEntries(result).length, 2, `${result.stderr}`);
+  assert.equal(capEntries(result)[0].outcome, 'completed');
+  assert.equal(taskRequests(result).length, 3, 'two requests for the first run and one for the follow-up: no continue turn');
+});
+
+test('a context that stays over the cap does not loop: one attempt for the run, none after it', () => {
+  const result = run('off', { cap: 100, plan: 'b,f' });
   assert.equal(capEntries(result).length, 1, result.stderr);
-  assert.equal(taskRequests(result).length, 3, 'one continue turn, then it ends');
+  assert.equal(taskRequests(result).length, 2);
 });
 
 test('a failed compaction is recorded once with its error, and nothing loops or continues', () => {
-  const result = run('off', { ...GROW, plan: 'b,b,b,b,f,f', failSummary: true });
+  const result = run('off', { ...GROW, plan: 'b,b,b,b,f', failSummary: true });
   const entries = capEntries(result);
   assert.equal(entries.length, 1, result.stderr);
   assert.equal(entries[0].outcome, 'failed');
@@ -259,7 +271,7 @@ test('a failed compaction is recorded once with its error, and nothing loops or 
   assert.deepEqual(Object.keys(entries[0]), ['schemaVersion', 'tokensBefore', 'capAtTokens', 'firstKeptEntryId', 'outcome', 'error']);
   assert.equal(compactions(result).length, 0);
   assert.ok(!result.entries.some(e => e.customType === 'context-cap-continue'));
-  assert.equal(taskRequests(result).length, 5, 'the task is not asked to continue');
+  assert.equal(taskRequests(result).length, 5, 'no further request');
   assert.equal(result.status, 0);
 });
 
@@ -271,11 +283,13 @@ test('no cap, a cap above the context, and an unknown size all leave the session
 
 // --- configuration problems warn and continue -------------------------------------------------------------
 test('a bad config file or value warns, the session carries on, and old names point to their replacements', () => {
-  const result = run(undefined, { agentConfig: { strategy: 'model-hard', capAtTokens: 'lots', budgetTokens: 8000, typo: 1 }, projectConfig: { warnAtTokens: 5 } });
+  const result = run(undefined, { agentConfig: { strategy: 'model-hard', capAtTokens: 'lots', budgetTokens: 8000, typo: 1 }, projectConfig: { warnAtTokens: 5 }, approve: true });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.fetch.length, 1, 'the turn completed');
   const [config] = custom(result, 'context-compaction-config');
   assert.equal(config.strategy, 'off');
+  assert.equal(config.warnAtTokens, 5, 'a trusted project file is read');
+  assert.equal(config.sources.warnAtTokens, 'project');
   const text = config.warnings.join('\n');
   assert.match(text, /agent setting strategy: Invalid context strategy/);
   assert.match(text, /agent setting capAtTokens: Invalid capAtTokens/);
@@ -295,15 +309,29 @@ test('a strategy that cannot be set up warns and leaves the session running with
   assert.ok(!result.entries.some(e => e.type === 'message' && e.message?.stopReason === 'aborted'));
 });
 
+test('a later session that resolves to off in the same loaded extension gets no labels, notice or tools', () => {
+  const result = run(undefined, { projectConfig: { strategy: 'model' }, input: '/switch', plan: 'b,f', approve: true });
+  assert.equal(result.status, 0, result.stderr);
+  const configs = custom(result, 'context-compaction-config').map(c => c.strategy);
+  assert.deepEqual(configs, ['model', 'off'], 'the first session ran the model strategy, the next resolved to off');
+  assert.equal(result.fetch.length, 2, 'both requests come from the second session; the second has a tool result that would be labelled');
+  for (const row of result.fetch) {
+    assert.doesNotMatch(body(row), /\[id:|Context estimate/);
+    assert.ok(!toolNames(row).includes('collapse_context') && !toolNames(row).includes('retrieve_context'));
+  }
+  assert.equal(custom(result, 'context-labels-skipped').length, 0);
+  assert.equal(custom(result, 'context-meter-attempt').length, 0);
+});
+
 test('every entry the plugin writes carries schemaVersion 2, and the expected entries were exercised', () => {
   const seen = new Set();
   const runs = [run('model-soft', { warn: 1, plan: 'b,c,r', scenario: 'selective' }), run('model', { mutate: 'context' }),
-    run('off', { ...GROW, plan: 'b,b,b,b,f,f' }), run('off', { ...GROW, plan: 'b,b,b,b,f,f', failSummary: true })];
+    run('off', { ...GROW, plan: 'b,b,b,b,f' }), run('off', { ...GROW, plan: 'b,b,b,b,f', failSummary: true })];
   for (const result of runs) for (const e of result.entries) {
     if (e.type === 'custom' && /^context-/.test(e.customType)) { assert.equal(e.data?.schemaVersion, 2, e.customType); seen.add(e.customType); }
     if (e.type === 'custom_message' && /^context-/.test(e.customType)) { assert.equal(e.details?.schemaVersion, 2, e.customType); seen.add(e.customType); }
   }
-  for (const name of ['context-compaction-config', 'context-meter-attempt', 'context-collapse', 'context-labels-skipped', 'context-cap-compaction', 'context-cap-continue']) {
+  for (const name of ['context-compaction-config', 'context-meter-attempt', 'context-collapse', 'context-labels-skipped', 'context-cap-compaction']) {
     assert.ok(seen.has(name), `${name} was exercised`);
   }
 });

@@ -1,14 +1,20 @@
 import setupContext from '../context.ts';
 import { openAICompletionsApi, anthropicMessagesApi } from '@earendil-works/pi-ai/compat';
 import { Type } from 'typebox';
+import { writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { offlineFetch } from './offline-fetch.mjs';
 
 export default function (pi) {
   if (typeof offlineFetch !== 'function') throw new Error('test requires explicit fetch injection');
-  // Test-only: tool registration fails, so strategy setup fails; the session must carry on with a warning.
-  const host = process.env.TEST_MUTATE === 'register-throws'
-    ? new Proxy(pi, { get: (target, key) => key === 'registerTool' ? () => { throw new Error('boom'); } : Reflect.get(target, key) })
-    : pi;
+  // Test-only: tool registration can be made to fail, so strategy setup fails; and the session_start handlers are kept so
+  // `/switch` can start another session inside this same loaded extension (as /new and /resume can).
+  const sessionStarts = [];
+  const host = new Proxy(pi, { get: (target, key) => {
+    if (key === 'registerTool' && process.env.TEST_MUTATE === 'register-throws') return () => { throw new Error('boom'); };
+    if (key === 'on') return (name, handler) => { if (name === 'session_start') sessionStarts.push(handler); return target.on(name, handler); };
+    return Reflect.get(target, key);
+  } });
   if (!process.env.TEST_STOCK) setupContext(host);
   pi.registerTool({ name: 'unrelated_dummy', label: 'Unrelated', description: 'Independent fixture tool.', parameters: Type.Object({}),
     async execute() { return { content: [{ type: 'text', text: 'Independent.' }], details: {} }; } });
@@ -56,6 +62,21 @@ export default function (pi) {
       }
     }));
   }
+  // Test-only: a large system prompt, which Pi's compaction estimate (messages only) does not count.
+  if (process.env.TEST_SYSTEM_PADDING) pi.on('before_agent_start', event => ({ systemPrompt: `${event.systemPrompt}\n${'pad '.repeat(Number(process.env.TEST_SYSTEM_PADDING))}` }));
+  // Test-only: ask for another task after the first run settles (and after the cap's compaction), so one session crosses twice.
+  if (process.env.TEST_FOLLOWUP === '1') {
+    let settles = 0;
+    pi.on('agent_settled', () => { if (++settles === 1) pi.sendUserMessage('Next task.'); });
+  }
+  // Test-only: `/switch` rewrites the project config to `off`, begins a new session in this extension and runs one task.
+  pi.registerCommand('switch', { description: 'Switch to a new session with strategy off', handler: async (_args, ctx) => {
+    writeFileSync(resolve(ctx.cwd, '.pi', 'context-compaction.json'), JSON.stringify({ strategy: 'off' }));
+    for (const handler of sessionStarts) await handler({ type: 'session_start', reason: 'new' }, ctx);
+    pi.sendUserMessage('Complete the task.');
+    await new Promise(resolve => setTimeout(resolve, 50)); // let the run start, then wait for it to end
+    await ctx.waitForIdle();
+  } });
   // Test-only: a second extension that supplies its own compaction summary, as real setups have.
   if (process.env.TEST_OTHER_SUMMARY === '1') pi.on('session_before_compact', event => ({ compaction: {
     summary: 'Summary from another extension.', firstKeptEntryId: event.preparation.firstKeptEntryId, tokensBefore: event.preparation.tokensBefore } }));

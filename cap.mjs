@@ -11,9 +11,9 @@ export function createCap() {
       armed = false;
       return true;
     },
-    // After a completed compaction Pi's estimate stays unknown until the next response, so use Pi's estimate of the new
-    // size: a context that fell to or under the cap is armed again at once, one that is still over it stays disarmed.
-    compacted(tokensAfter, capAtTokens) { if (Number.isFinite(tokensAfter) && tokensAfter <= capAtTokens) armed = true; },
+    // A completed compaction is the context dropping. Nothing runs by itself afterwards, so the next settle (after the
+    // next prompt) reads Pi's real size: over the cap again fires again, under it changes nothing.
+    completed() { armed = true; },
     reset() { armed = true; },
   };
 }

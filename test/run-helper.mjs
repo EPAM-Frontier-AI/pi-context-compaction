@@ -12,7 +12,7 @@ export const MODELS = { openai: 'openrouter/openai/gpt-6-luna', anthropic: 'fake
 
 // Runs real Pi (print mode, offline) with the fixture extension against the in-process fake providers.
 export function run(strategy, { plan = 'f', scenario = '', warn, cap, provider = 'openai', size = 70, mutate = '', stock = false,
-  failSummary = false, otherSummary = false, env = {}, projectConfig, agentConfig, keepTokens = 20 } = {}) {
+  failSummary = false, otherSummary = false, input = 'Complete the task.', systemPadding, followup = false, approve = false, env = {}, projectConfig, agentConfig, keepTokens = 20 } = {}) {
   const dir = mkdtempSync(resolve(import.meta.dirname, '.offline-'));
   try {
     const agent = resolve(dir, 'agent'), sessions = resolve(dir, 'sessions'), trace = resolve(dir, 'fetch.jsonl');
@@ -22,20 +22,22 @@ export function run(strategy, { plan = 'f', scenario = '', warn, cap, provider =
     writeFileSync(resolve(agent, 'models.json'), JSON.stringify({ providers: { openrouter: { baseUrl: 'http://127.0.0.1:9/v1' } } }));
     if (agentConfig) writeFileSync(resolve(agent, 'context-compaction.json'), JSON.stringify(agentConfig));
     if (projectConfig) { mkdirSync(resolve(dir, '.pi')); writeFileSync(resolve(dir, '.pi', 'context-compaction.json'), JSON.stringify(projectConfig)); }
-    const result = spawnSync(process.execPath, [resolve(pkg, 'dist/bundle/cli.js'), '--offline', '--no-approve',
+    const result = spawnSync(process.execPath, [resolve(pkg, 'dist/bundle/cli.js'), '--offline', approve ? '--approve' : '--no-approve',
       '--no-context-files', '--no-skills', '--no-prompt-templates', '--no-themes',
       '--model', MODELS[provider], '--print', '--mode', 'json', '--session-dir', sessions], {
-      cwd: dir, input: 'Complete the task.', encoding: 'utf8', timeout: 30000,
+      cwd: dir, input, encoding: 'utf8', timeout: 30000,
       env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: '1',
         PI_SKIP_VERSION_CHECK: '1', PI_TELEMETRY: '0', OPENROUTER_API_KEY: 'synthetic-only', TEST_FETCH_TRACE: trace,
         ...(strategy === undefined ? {} : { PI_CONTEXT_STRATEGY: strategy }), ...(stock ? { TEST_STOCK: '1' } : {}), TEST_MUTATE: mutate,
         ...(warn === undefined ? {} : { PI_CONTEXT_WARN_AT_TOKENS: String(warn) }), ...(cap === undefined ? {} : { PI_CONTEXT_CAP_AT_TOKENS: String(cap) }),
         TEST_PLAN: plan, TEST_SCENARIO: scenario, TEST_SIZE: String(size), ...(failSummary ? { TEST_FAIL_SUMMARY: '1' } : {}),
-        ...(otherSummary ? { TEST_OTHER_SUMMARY: '1' } : {}), ...env },
+        ...(otherSummary ? { TEST_OTHER_SUMMARY: '1' } : {}), ...(followup ? { TEST_FOLLOWUP: '1' } : {}),
+        ...(systemPadding ? { TEST_SYSTEM_PADDING: String(systemPadding) } : {}), ...env },
     });
-    const file = readdirSync(sessions)[0];
+    const files = readdirSync(sessions).sort();
+    const read = file => readFileSync(resolve(sessions, file), 'utf8').trim().split('\n').map(JSON.parse);
     return { status: result.status, stderr: result.stderr, stdout: result.stdout,
-      entries: file ? readFileSync(resolve(sessions, file), 'utf8').trim().split('\n').map(JSON.parse) : [],
+      entries: files.length ? read(files[0]) : [], sessions: files.map(read),
       fetch: existsSync(trace) ? readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse) : [] };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

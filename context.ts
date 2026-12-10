@@ -1,6 +1,6 @@
 // Entry point. Two independent parts, both measured in Pi's context tokens (`ctx.getContextUsage().tokens`):
 //  - strategy `model` / `model-soft`: collapse_context and retrieve_context tools, labelled events, a meter notice;
-//  - capAtTokens: when a run settles past the cap, ask Pi to compact (Pi's own summarizer), then continue the task.
+//  - capAtTokens: when a run settles past the cap, ask Pi to compact (Pi's own summarizer). Nothing else is sent.
 // Nothing here knows about a provider or a model: it reads Pi's messages and Pi's token estimate only.
 import { CONFIG_DIR_NAME, getAgentDir } from '@earendil-works/pi-coding-agent';
 import { join } from 'node:path';
@@ -39,6 +39,12 @@ export default function (pi) {
     }
     pi.appendEntry('context-compaction-config', stamp({ strategy, warnAtTokens, capAtTokens, unit: 'tokens',
       sources: config.sources, warnings: config.warnings, automaticCompactionEnabled: pi.getSettings().compaction?.enabled !== false }));
+    if (selective) {
+      // The tools stay registered after the first model session; declare them to the model only while a model strategy is on.
+      const names = ['collapse_context', 'retrieve_context'];
+      const rest = pi.getActiveTools().filter(name => !names.includes(name));
+      pi.setActiveTools(['model', 'model-soft'].includes(strategy) ? [...rest, ...names] : rest);
+    }
     if (ctx.hasUI) ctx.ui.setStatus('context-compaction', `context: ${strategy}${capAtTokens ? `, cap ${capAtTokens}` : ''}`);
   });
 
@@ -51,7 +57,8 @@ export default function (pi) {
 
   pi.on('session_compact_failed', (event) => { if (event.reason === 'manual') lastFailure = event; });
 
-  // The cap. `agent_settled` is final: Pi will not continue by itself, so compacting here cannot interrupt a turn.
+  // The cap. `agent_settled` is final: the run is over and Pi will not continue by itself, so compacting here cannot
+  // interrupt a turn, and there is no task left to continue; the next prompt starts from the compacted context.
   pi.on('agent_settled', async (event, ctx) => {
     const capAtTokens = config?.values.capAtTokens;
     if (!capAtTokens || event.aborted) return;
@@ -69,9 +76,7 @@ export default function (pi) {
         ctx.compact({
           onComplete: (result) => {
             record({ tokensBefore: result.tokensBefore ?? tokens, firstKeptEntryId: result.firstKeptEntryId, outcome: 'completed' });
-            cap.compacted(result.estimatedTokensAfter, capAtTokens);
-            pi.sendMessage({ customType: 'context-cap-continue', content: 'Context was compacted. Continue the task.', display: false,
-              details: stamp() }, { triggerTurn: true });
+            cap.completed();
             resolve();
           },
           onError: failed,

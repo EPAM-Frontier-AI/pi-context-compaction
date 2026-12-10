@@ -12,6 +12,8 @@ import { stamp } from './schema.mjs';
 // `context-labels-skipped` entry records why, and the next request tries again.
 export function registerSelective(pi, control) {
   const meter = createMeter();
+  // The extension stays loaded when a later session (/new, /resume, another repository) resolves to `off`.
+  const active = () => ['model', 'model-soft'].includes(control.getConfig()?.values.strategy);
   let pending;
   let expectedSnapshot;
   // The summary takes the place of the first selected event. Its header lists every archived ID, including the holder's
@@ -26,10 +28,11 @@ export function registerSelective(pi, control) {
   };
   pi.registerTool({
     name: 'collapse_context', label: 'Collapse context',
-    description: 'Replace an ordered range of active event IDs with your own concise summary. The summary takes the place of the first selected event; the other selected events are omitted, and their IDs are listed with the summary. Event IDs appear as [id:…] on selectable messages; the initial instruction is protected and has no ID. Keep whole tool call/result pairs. Context estimates are snapshots from each request attempt; treat only the newest notice as the latest available estimate.',
+    description: 'Replace an ordered range of active event IDs with your own concise summary. The summary takes the place of the first selected event; the other selected events are omitted, and their IDs are listed with the summary. Event IDs appear as [id:…] on selectable messages; the initial instruction is protected and has no ID. Keep whole tool call/result pairs. The [id:…] labels are added by the plugin, not written by anyone: never write an [id:…] label in your own replies. Context estimates are snapshots from each request attempt; treat only the newest notice as the latest available estimate.',
     parameters: Type.Object({ start_id: Type.String(), end_id: Type.String(), summary: Type.String({ minLength: 1, maxLength: 8000 }) }),
     executionMode: 'sequential',
     async execute(_id, params, signal, _update, ctx) {
+      if (!active()) throw new Error('Context collapse is not enabled in this session');
       if (signal?.aborted) throw new Error('Collapse cancelled');
       if (pending) throw new Error('A collapse is already pending');
       if (typeof params.summary !== 'string' || !params.summary.trim() || params.summary.length > 8000) throw new Error('Summary must be nonempty and at most 8000 characters');
@@ -48,6 +51,7 @@ export function registerSelective(pi, control) {
     name: 'retrieve_context', label: 'Retrieve context', description: 'Retrieve an archived event by its ID from this branch after it was collapsed. Archived IDs appear in collapsed summaries as [archived ids: …].',
     parameters: Type.Object({ id: Type.String() }),
     async execute(_id, params, _signal, _update, ctx) {
+      if (!active()) throw new Error('Context retrieval is not enabled in this session');
       const branch = ctx.sessionManager.getBranch();
       const archived = branch.some(e => e.type === 'custom' && e.customType === 'context-collapse' && e.data?.targets?.includes(params.id));
       const entry = archived ? branch.find(e => e.id === params.id) : undefined;
@@ -68,6 +72,7 @@ export function registerSelective(pi, control) {
   // Label only this request's copy. The session projection is the source; any mismatch sends this request unlabelled.
   pi.on('context', (event, ctx) => {
     expectedSnapshot = undefined; skipped = false;
+    if (!active()) return;
     try {
       const initial = ctx.sessionManager.getBranch().find(e => e.type === 'message' && e.message.role === 'user');
       const labelled = labelContext(event.messages, ctx.sessionManager.buildSessionProjection().entries, initial?.id);
@@ -87,7 +92,7 @@ export function registerSelective(pi, control) {
   // this one. It does not cover handlers Pi runs after this hook, or before_provider_request handlers, and the
   // notice text is not checked for meaning. A mismatch removes our labels and notice and sends the request.
   pi.on('context_with_system', (event) => {
-    if (skipped) return;
+    if (skipped || !active()) return;
     let snapshot;
     try { snapshot = snapshotOf(event.messages); }
     catch { skip('label-error'); return { messages: stripMeter(stripLabels(event.messages)) }; }

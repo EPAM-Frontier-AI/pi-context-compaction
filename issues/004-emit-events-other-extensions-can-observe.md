@@ -6,7 +6,7 @@ type: AFK
 
 ## What to build
 
-Let other Pi extensions observe what this extension does without this package knowing anything about them. Today a team monitor can log Pi's own compactions through `session_compact`, but cannot see this extension's warnings or model-written collapses. Emit them on Pi's shared extension bus (`pi.events`):
+Let other Pi extensions observe what this extension does without this package knowing anything about them. Today another extension can log Pi's own compactions through `session_compact`, but cannot see this extension's warnings or model-written collapses. Emit them on Pi's shared extension bus (`pi.events`):
 - a warning was shown (tokens, threshold);
 - a range was collapsed (number of messages, tokens before and after, model);
 - an archived message was retrieved;

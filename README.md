@@ -3,7 +3,7 @@
 Two opt-in ways to keep a long [Pi](https://pi.dev) session small, on any provider and any model:
 
 - **Model-managed context** (`model`, `model-soft`): the model replaces a stretch of conversation with its own short note, and can read the original back by ID. Nothing is deleted from the session.
-- **A turn-boundary cap** (`capAtTokens`): when a run ends past a size you choose, Pi compacts with its own summarizer and the task continues.
+- **A turn-boundary cap** (`capAtTokens`): when a run ends past a size you choose, Pi compacts with its own summarizer, ready for the next prompt.
 
 Everything is measured in **Pi's context tokens**, the number Pi reports as `ctx.getContextUsage().tokens`. It is Pi's estimate, not the provider's bill. The extension reads Pi's messages and that number only, so it has no list of providers or models.
 
@@ -36,14 +36,16 @@ pi remove git:github.com/EPAM-Frontier-AI/pi-context-compaction
 | `strategy: off` (default) | Nothing, apart from the cap if you set one. | Requests are Pi's own. |
 | `strategy: model` | Adds the two tools, labels each selectable message `[id:…]` in a request-only copy, and appends a short notice with the current size (`[Context estimate: N tokens before this notice.]`) to the final message. | The original messages stay in the session. The first instruction is never labelled or collapsed. Collapses keep tool calls and their results together. |
 | `strategy: model-soft` | `model`, plus a warning in that notice once the context reaches `warnAtTokens`. | The warning is advice. It stops nothing. |
-| `capAtTokens` (any strategy) | When a run **settles** with the context past the cap, asks Pi to compact with Pi's own summarizer (so any extension on `session_before_compact` still applies), then sends "Continue the task." | One compaction per crossing, never in the middle of a turn. It re-arms once the context is back under the cap, and it never retries a failure or loops. |
+| `capAtTokens` (any strategy) | When a run **settles** with the context past the cap, asks Pi to compact with Pi's own summarizer (so any extension on `session_before_compact` still applies). Nothing else is sent: the run is over, and the next prompt starts from the compacted context. | One compaction attempt per settled run, never in the middle of a turn. It adds no turn of its own, so it cannot loop. After a failed or aborted attempt it waits until the context has been seen back under the cap. |
+
+Models sometimes copy an `[id:…]` label into their own replies (seen live). The `collapse_context` description says the labels are added by the plugin and must never be written; nothing filters replies, and a copied label is ordinary text with no effect.
 
 **There is no hard per-request limit.** Pi's `before_provider_request` hook cannot refuse a request (an error there is logged and the request is sent anyway), and Pi's token number is an estimate that trails the request actually being built. A limit that looked strict would not be. The cap above is the guard.
 
 Things to know about the cap:
 
-- It fires when a run ends, not between the turns inside a run. A single long prompt that grows past the cap is compacted after it finishes, or when the next prompt's run ends.
-- Pi decides what a compaction can drop: it keeps the last `compaction.keepRecentTokens` tokens (20,000 by default). Set the cap well above that, or lower `keepRecentTokens`, otherwise Pi answers "Nothing to compact" and the entry records a failure.
+- It fires when a run ends, not between the turns inside a run. A single long prompt that grows past the cap is compacted after it finishes, before the next prompt.
+- Pi decides what a compaction can drop: it keeps the last `compaction.keepRecentTokens` tokens (20,000 by default). Set the cap well above that, or lower `keepRecentTokens`, otherwise Pi answers "Nothing to compact" and the entry records a failure. A large system prompt or tool list counts toward Pi's number but is never compacted, so allow for it.
 - The extension does not touch Pi's own automatic compaction. If both are on, they do not coordinate.
 - After a compaction Pi's estimate is unknown until the next response, so the meter adds no notice to that one request.
 
@@ -64,7 +66,7 @@ Nothing in this extension stops a session or refuses a request.
 - **Settings:** an unknown or removed setting is ignored. An invalid value (including a quoted number or a misspelt strategy) is ignored too, so the next source, or the default, applies to that key. An unreadable configuration file counts as absent. Each shows as a warning, and the `context-compaction-config` entry lists them under `warnings`.
 - **Strategy setup:** if the model tools cannot be set up, the session continues without them and the problem is a warning.
 - **Labels:** if a request's labels cannot be matched to Pi's session, or something changed them after labelling, that one request goes out unlabelled and without a notice, a `context-labels-skipped` entry records the reason, and the next request tries again.
-- **The cap:** a compaction that fails or is aborted is recorded in a `context-cap-compaction` entry and the task is not asked to continue.
+- **The cap:** a compaction that fails or is aborted is recorded in a `context-cap-compaction` entry and nothing else happens.
 
 ## Session entries
 
@@ -77,7 +79,6 @@ Every entry the extension writes carries `schemaVersion: 2`. Custom entries keep
 | `context-labels-skipped` | A request went out unlabelled | `reason`: `initial-missing`, `projection-length`, `projection-content`, `selectable-entry-shape`, `unsupported-content`, `label-mismatch` or `label-error` |
 | `context-collapse` | A `collapse_context` took effect | `targets` (ordered IDs replaced), `holder` (the ID whose place the note takes), `archived` (every ID `retrieve_context` can now reach) |
 | `context-cap-compaction` | The cap tried to compact | `tokensBefore` (Pi's estimate when the run settled; on success, Pi's own `tokensBefore`), `capAtTokens`, `firstKeptEntryId` (Pi's, from the result; `null` on failure), `outcome` (`completed`, `failed` or `aborted`), `error` (text, only when not completed) |
-| `context-cap-continue` | After a completed cap compaction | A message (`custom_message`) telling the model to continue; `details.schemaVersion` only |
 
 Collapses also write Pi's `context_edit` entries, and a cap compaction writes Pi's own `compaction` entry just before `context-cap-compaction`.
 

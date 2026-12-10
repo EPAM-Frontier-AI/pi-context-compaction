@@ -16,14 +16,13 @@ test('re-arms after the context was seen at or under the cap', () => {
   assert.equal(cap.check(2000, 1000), true, 'a second crossing fires again');
 });
 
-test('a completed compaction re-arms only when Pi expects the new size to be under the cap', () => {
+test('a completed compaction re-arms; a failed or aborted one stays disarmed until the context is seen under the cap', () => {
   const cap = createCap();
-  cap.check(2000, 1000);
-  cap.compacted(1500, 1000);
-  assert.equal(cap.check(1600, 1000), false, 'still over the cap: no loop');
-  cap.compacted(undefined, 1000);
-  assert.equal(cap.check(1600, 1000), false, 'unknown new size changes nothing');
-  cap.compacted(400, 1000);
+  assert.equal(cap.check(2000, 1000), true);
+  cap.completed();
+  assert.equal(cap.check(2000, 1000), true, 'the next run settled over the cap again');
+  assert.equal(cap.check(2000, 1000), false, 'a failure (no completed()) leaves it disarmed');
+  assert.equal(cap.check(500, 1000), false);
   assert.equal(cap.check(2000, 1000), true);
 });
 
