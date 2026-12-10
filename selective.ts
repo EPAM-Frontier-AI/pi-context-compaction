@@ -2,17 +2,16 @@ import { Type } from 'typebox';
 import { truncateHead } from '@earendil-works/pi-coding-agent';
 import { selectRange } from './selective.mjs';
 import { AmbiguousContextMapping, labelContext, snapshotOf, stripLabels } from './labels.mjs';
+import { createMeter, stripMeter } from './meter.mjs';
 import { stamp } from './schema.mjs';
 
 // Register only for model-driven strategies, after configuration is resolved.
 // Exposes exactly collapse_context and retrieve_context. Selectable events are labelled inline with their
-// session entry IDs for this request only. A mapping that cannot be proven does not stop the run: that request goes
-// out unlabelled (and without a meter notice), a `context-labels-skipped` entry records why, and the next request
-// tries again.
+// session entry IDs for this request only, and the final message carries a neutral meter notice in Pi's tokens. A mapping
+// that cannot be proven does not stop the run: that request goes out unlabelled (and without a notice), a
+// `context-labels-skipped` entry records why, and the next request tries again.
 export function registerSelective(pi, control) {
-  // Static, condition-specific timing guidance: only the hard arm names the 85% budget point.
-  const hardValues = control?.getConfig?.()?.values;
-  const hard = hardValues?.strategy === 'model-hard';
+  const meter = createMeter();
   let pending;
   let expectedSnapshot;
   // The summary takes the place of the first selected event. Its header lists every archived ID, including the holder's
@@ -27,7 +26,7 @@ export function registerSelective(pi, control) {
   };
   pi.registerTool({
     name: 'collapse_context', label: 'Collapse context',
-    description: 'Replace an ordered range of active event IDs with your own concise summary. The summary takes the place of the first selected event; the other selected events are omitted, and their IDs are listed with the summary. Event IDs appear as [id:…] on selectable messages; the initial instruction is protected and has no ID. Keep whole tool call/result pairs. Context estimates are snapshots from each request attempt; treat only the newest notice as the latest available estimate.' + (hard ? ` Consider collapsing only once context usage reaches about 85% of the ${hardValues.budgetTokens} local-unit budget.` : ''),
+    description: 'Replace an ordered range of active event IDs with your own concise summary. The summary takes the place of the first selected event; the other selected events are omitted, and their IDs are listed with the summary. Event IDs appear as [id:…] on selectable messages; the initial instruction is protected and has no ID. Keep whole tool call/result pairs. Context estimates are snapshots from each request attempt; treat only the newest notice as the latest available estimate.',
     parameters: Type.Object({ start_id: Type.String(), end_id: Type.String(), summary: Type.String({ minLength: 1, maxLength: 8000 }) }),
     executionMode: 'sequential',
     async execute(_id, params, signal, _update, ctx) {
@@ -72,8 +71,13 @@ export function registerSelective(pi, control) {
     try {
       const initial = ctx.sessionManager.getBranch().find(e => e.type === 'message' && e.message.role === 'user');
       const labelled = labelContext(event.messages, ctx.sessionManager.buildSessionProjection().entries, initial?.id);
-      expectedSnapshot = labelled.snapshot;
-      if (labelled.positions.length) return { messages: labelled.messages };
+      const config = control.getConfig()?.values;
+      const tokens = ctx.getContextUsage()?.tokens;
+      const { messages, attempt } = meter.apply(labelled.messages, labelled.entryIds, config, tokens ?? null);
+      expectedSnapshot = snapshotOf(messages);
+      // A recorded attempt is not a delivery claim: a later handler or the transport may still change the request.
+      if (attempt) pi.appendEntry('context-meter-attempt', stamp(attempt));
+      if (labelled.positions.length || messages.some((message, i) => message !== labelled.messages[i])) return { messages };
     } catch (error) {
       skip(error instanceof AmbiguousContextMapping ? error.message : 'label-error');
     }
@@ -81,13 +85,13 @@ export function registerSelective(pi, control) {
   // Scope: this compares the exact labelled snapshot (label bytes and full message contents) with what this hook
   // receives. It covers changes made by context handlers and by context_with_system handlers that Pi runs before
   // this one. It does not cover handlers Pi runs after this hook, or before_provider_request handlers, and the
-  // hard guard counts request size only, not label semantics. A mismatch removes our labels and sends the request.
+  // notice text is not checked for meaning. A mismatch removes our labels and notice and sends the request.
   pi.on('context_with_system', (event) => {
     if (skipped) return;
     let snapshot;
     try { snapshot = snapshotOf(event.messages); }
-    catch { skip('label-error'); return { messages: stripLabels(event.messages) }; }
-    if (snapshot !== expectedSnapshot) { skip('label-mismatch'); return { messages: stripLabels(event.messages) }; }
+    catch { skip('label-error'); return { messages: stripMeter(stripLabels(event.messages)) }; }
+    if (snapshot !== expectedSnapshot) { skip('label-mismatch'); return { messages: stripMeter(stripLabels(event.messages)) }; }
   });
   pi.on('turn_end', (event) => {
     if (!pending) return;
@@ -99,6 +103,5 @@ export function registerSelective(pi, control) {
       ...request.targets.slice(1).map(targetId => ({ type: 'context_edit', targetId, replacement: null })),
       { type: 'custom', customType: 'context-collapse', data: stamp({ targets: request.targets, holder: request.holder, archived: request.archived }) }] };
   });
-  // True once for a request that went out unlabelled, so the meter adds no notice to it.
-  return { consumeLabelsSkipped() { const was = skipped; skipped = false; return was; } };
+  return { reset() { meter.reset(); } };
 }

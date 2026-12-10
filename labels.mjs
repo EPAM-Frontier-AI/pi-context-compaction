@@ -22,7 +22,7 @@ function isSelectable(entry, message) {
   return source.type === 'custom_message' || (source.type === 'message' && ['user', 'assistant', 'toolResult'].includes(message.role));
 }
 
-// Projected, request-order, non-system messages, each with its selectable entry ID or null.
+// Projected, request-order, non-system messages, each with its selectable entry ID (or null) and its session entry ID.
 // The protected initial instruction is never selectable (selectRange rejects it), so it gets no label.
 export function projectedContext(projectionEntries, initialUserId) {
   const out = [];
@@ -31,7 +31,7 @@ export function projectedContext(projectionEntries, initialUserId) {
     if (!messages.length) continue;
     const selectable = messages.length === 1 && isSelectable(entry, messages[0]) && entry.sourceEntry.id !== initialUserId;
     if (messages.length > 1 && messages.some(message => isSelectable(entry, message))) fail('selectable-entry-shape');
-    for (const message of messages) out.push({ message, id: selectable ? entry.sourceEntry.id : null });
+    for (const message of messages) out.push({ message, id: selectable ? entry.sourceEntry.id : null, entryId: messages.length === 1 ? entry.sourceEntry.id : null });
   }
   return out;
 }
@@ -74,5 +74,5 @@ export function labelContext(eventMessages, projectionEntries, initialUserId) {
   }
   const messages = visible.map((message, i) => expected[i].id === null ? message : labelMessage(message, expected[i].id));
   const positions = expected.flatMap((entry, index) => entry.id === null ? [] : [{ index, id: entry.id }]);
-  return { messages, positions, snapshot: snapshotOf(messages) };
+  return { messages, positions, entryIds: expected.map(entry => entry.entryId), snapshot: snapshotOf(messages) };
 }

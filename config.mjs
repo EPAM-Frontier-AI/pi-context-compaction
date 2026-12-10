@@ -2,14 +2,14 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 // Configuration never stops a session: a problem becomes an entry in `warnings` and the affected setting (or file) is
-// ignored, so the remaining sources and defaults apply. To add a setting, add it to `defaults`, `envKeys` and `flagKeys`.
-const defaults = { strategy: 'off', budgetTokens: 16000, warningTokens: 16000, autoTriggerRatio: 0.8,
-  keepRecentEvents: 10, maxOverflowRetries: 3 };
-const envKeys = { strategy: 'PI_CONTEXT_STRATEGY', budgetTokens: 'PI_CONTEXT_BUDGET_TOKENS', warningTokens: 'PI_CONTEXT_WARNING_TOKENS',
-  autoTriggerRatio: 'PI_CONTEXT_AUTO_TRIGGER_RATIO', keepRecentEvents: 'PI_CONTEXT_KEEP_RECENT_EVENTS', maxOverflowRetries: 'PI_CONTEXT_MAX_OVERFLOW_RETRIES' };
-const flagKeys = { strategy: 'compaction-strategy', budgetTokens: 'compaction-budget', warningTokens: 'compaction-warning',
-  autoTriggerRatio: 'compaction-auto-ratio', keepRecentEvents: 'compaction-keep-recent', maxOverflowRetries: 'compaction-max-retries' };
-const strategies = ['off', 'auto-hard', 'model', 'model-hard', 'model-soft', 'timing'];
+// ignored, so the remaining sources and defaults apply. To add a setting, add it to `defaults`, `envKeys`, `flagKeys` and
+// `parseValue`. Every size is in Pi's context tokens (`ctx.getContextUsage().tokens`); 0 switches a size off.
+const defaults = { strategy: 'off', warnAtTokens: 16000, capAtTokens: 0 };
+const envKeys = { strategy: 'PI_CONTEXT_STRATEGY', warnAtTokens: 'PI_CONTEXT_WARN_AT_TOKENS', capAtTokens: 'PI_CONTEXT_CAP_AT_TOKENS' };
+const flagKeys = { strategy: 'compaction-strategy', warnAtTokens: 'compaction-warn-at', capAtTokens: 'compaction-cap-at' };
+const strategies = ['off', 'model', 'model-soft'];
+// Names from before 0.2.0 get a pointer instead of a bare "unknown".
+const retired = { budgetTokens: 'capAtTokens', warningTokens: 'warnAtTokens', autoTriggerRatio: null, keepRecentEvents: null, maxOverflowRetries: null };
 
 // Returns the validated value; throws a short message for an invalid one (the caller turns it into a warning).
 function parseValue(key, value, fromText) {
@@ -18,16 +18,10 @@ function parseValue(key, value, fromText) {
     return value;
   }
   if (fromText) {
-    const pattern = key === 'autoTriggerRatio' ? /^(?:0(?:\.\d+)?|1(?:\.0+)?)$/ : /^\d+$/;
-    if (typeof value !== 'string' || !pattern.test(value)) throw new Error(`Invalid ${key}`);
+    if (typeof value !== 'string' || !/^\d+$/.test(value)) throw new Error(`Invalid ${key}`);
     value = Number(value);
   }
-  if (key === 'autoTriggerRatio') {
-    if (typeof value !== 'number' || !(value > 0 && value <= 1)) throw new Error(`Invalid ${key} (expected a number above 0 and up to 1)`);
-  } else {
-    const min = key === 'budgetTokens' || key === 'maxOverflowRetries' ? 1 : 0;
-    if (!Number.isSafeInteger(value) || value < min) throw new Error(`Invalid ${key} (expected an integer of at least ${min})`);
-  }
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error(`Invalid ${key} (expected a whole number of tokens, 0 or more)`);
   return value;
 }
 
@@ -46,7 +40,8 @@ export function resolveConfig({ agent = {}, project = {}, projectTrusted = false
       return;
     }
     for (const [key, value] of Object.entries(file)) {
-      if (!(key in defaults)) warnings.push(`Unknown ${name} setting "${key}"; ignored`);
+      if (key in retired) warnings.push(`${name} setting "${key}" was removed in 0.2.0${retired[key] ? `; use ${retired[key]} (Pi's tokens)` : ''}; ignored`);
+      else if (!(key in defaults)) warnings.push(`Unknown ${name} setting "${key}"; ignored`);
       else set(key, value, name, false);
     }
   }

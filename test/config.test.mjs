@@ -5,14 +5,20 @@ import { resolve } from 'node:path';
 import { resolveConfig, loadConfig } from '../config.mjs';
 
 test('CLI overrides env, trusted project, agent config and defaults independently', () => {
-  const result = resolveConfig({ agent: { strategy: 'auto-hard', budgetTokens: 8000, warningTokens: 100 },
-    project: { budgetTokens: 16000, warningTokens: 200 }, projectTrusted: true,
-    env: { PI_CONTEXT_BUDGET_TOKENS: '32000', PI_CONTEXT_WARNING_TOKENS: '300' },
-    flags: { 'compaction-budget': '64000' } });
-  assert.equal(result.values.budgetTokens, 64000);
-  assert.equal(result.values.warningTokens, 300);
-  assert.equal(result.values.strategy, 'auto-hard');
-  assert.deepEqual([result.sources.budgetTokens, result.sources.warningTokens, result.sources.strategy], ['cli', 'env', 'agent']);
+  const result = resolveConfig({ agent: { strategy: 'model-soft', capAtTokens: 8000, warnAtTokens: 100 },
+    project: { capAtTokens: 16000, warnAtTokens: 200 }, projectTrusted: true,
+    env: { PI_CONTEXT_CAP_AT_TOKENS: '32000', PI_CONTEXT_WARN_AT_TOKENS: '300' },
+    flags: { 'compaction-cap-at': '64000' } });
+  assert.equal(result.values.capAtTokens, 64000);
+  assert.equal(result.values.warnAtTokens, 300);
+  assert.equal(result.values.strategy, 'model-soft');
+  assert.deepEqual([result.sources.capAtTokens, result.sources.warnAtTokens, result.sources.strategy], ['cli', 'env', 'agent']);
+  assert.deepEqual(Object.keys(result.values).sort(), ['capAtTokens', 'strategy', 'warnAtTokens']);
+});
+
+test('defaults: strategy off, a 16000-token warning level, no cap', () => {
+  const { values } = resolveConfig({ env: {}, flags: {} });
+  assert.deepEqual(values, { strategy: 'off', warnAtTokens: 16000, capAtTokens: 0 });
 });
 
 test('untrusted project configuration is ignored without reading its invalid file', () => {
@@ -29,36 +35,44 @@ test('untrusted project configuration is ignored without reading its invalid fil
 });
 
 test('an unknown key warns, is ignored, and the other keys keep their values', () => {
-  for (const [name, input] of [['agent', { agent: { typo: true, budgetTokens: 8000 } }],
-    ['project', { project: { typo: true, budgetTokens: 8000 }, projectTrusted: true }]]) {
+  for (const [name, input] of [['agent', { agent: { typo: true, capAtTokens: 8000 } }],
+    ['project', { project: { typo: true, capAtTokens: 8000 }, projectTrusted: true }]]) {
     const result = resolveConfig({ ...input, env: {}, flags: {} });
     assert.deepEqual(result.warnings, [`Unknown ${name} setting "typo"; ignored`]);
-    assert.equal(result.values.budgetTokens, 8000);
+    assert.equal(result.values.capAtTokens, 8000);
     assert.ok(!('typo' in result.values));
   }
 });
 
+test('names from before 0.2.0 warn with their replacement and are ignored', () => {
+  const result = resolveConfig({ agent: { budgetTokens: 8000, warningTokens: 100, autoTriggerRatio: 0.5, keepRecentEvents: 3, maxOverflowRetries: 2 }, env: {}, flags: {} });
+  assert.equal(result.warnings.length, 5);
+  assert.match(result.warnings[0], /"budgetTokens" was removed in 0\.2\.0; use capAtTokens/);
+  assert.match(result.warnings[1], /"warningTokens" was removed in 0\.2\.0; use warnAtTokens/);
+  assert.doesNotMatch(result.warnings[2], /use /);
+  assert.deepEqual(result.values, { strategy: 'off', warnAtTokens: 16000, capAtTokens: 0 });
+});
+
 test('a bad value warns and that key does not take it; the other keys keep their configured values', () => {
-  for (const agent of [{ strategy: 'bad' }, { budgetTokens: 0 }, { warningTokens: -1 }, { autoTriggerRatio: 1.1 },
-    { keepRecentEvents: 1.5 }, { maxOverflowRetries: 0 }]) {
+  for (const agent of [{ strategy: 'bad' }, { capAtTokens: -1 }, { warnAtTokens: 1.5 }, { capAtTokens: '8000' }, { warnAtTokens: null }]) {
     const [key] = Object.keys(agent);
-    const result = resolveConfig({ agent: { ...agent, keepRecentEvents: key === 'keepRecentEvents' ? 1.5 : 7 }, env: {}, flags: {} });
+    const result = resolveConfig({ agent: { ...agent, ...(key === 'capAtTokens' ? { warnAtTokens: 7 } : { capAtTokens: 7 }) }, env: {}, flags: {} });
     assert.equal(result.warnings.length, 1, key);
     assert.match(result.warnings[0], new RegExp(`agent setting ${key}: .*ignored`), key);
     assert.equal(result.values[key], resolveConfig({ env: {}, flags: {} }).values[key], `${key} falls back to its default`);
     assert.equal(result.sources[key], 'default');
-    if (key !== 'keepRecentEvents') assert.equal(result.values.keepRecentEvents, 7, 'other keys keep their values');
+    assert.equal(result.values[key === 'capAtTokens' ? 'warnAtTokens' : 'capAtTokens'], 7, 'other keys keep their values');
   }
-  const text = resolveConfig({ env: { PI_CONTEXT_BUDGET_TOKENS: '1e4' }, flags: { 'compaction-warning': 'abc' } });
+  const text = resolveConfig({ env: { PI_CONTEXT_CAP_AT_TOKENS: '1e4' }, flags: { 'compaction-warn-at': 'abc' } });
   assert.equal(text.warnings.length, 2);
-  assert.equal(text.values.budgetTokens, 16000);
+  assert.equal(text.values.capAtTokens, 0);
 });
 
 test('a bad value in a higher source leaves the next lower source in force', () => {
-  const result = resolveConfig({ agent: { budgetTokens: 5000 }, env: { PI_CONTEXT_BUDGET_TOKENS: 'nope' }, flags: {} });
-  assert.equal(result.values.budgetTokens, 5000);
-  assert.equal(result.sources.budgetTokens, 'agent');
-  assert.match(result.warnings[0], /env setting budgetTokens/);
+  const result = resolveConfig({ agent: { capAtTokens: 5000 }, env: { PI_CONTEXT_CAP_AT_TOKENS: 'nope' }, flags: {} });
+  assert.equal(result.values.capAtTokens, 5000);
+  assert.equal(result.sources.capAtTokens, 'agent');
+  assert.match(result.warnings[0], /env setting capAtTokens/);
 });
 
 test('an unreadable or invalid file warns, then the other sources apply as if it were absent', () => {
@@ -66,13 +80,13 @@ test('an unreadable or invalid file warns, then the other sources apply as if it
   try {
     const agent = resolve(dir, 'agent'), project = resolve(dir, 'project');
     mkdirSync(agent); mkdirSync(project);
-    writeFileSync(resolve(agent, 'context-compaction.json'), '{"budgetTokens":9000}');
+    writeFileSync(resolve(agent, 'context-compaction.json'), '{"capAtTokens":9000}');
     writeFileSync(resolve(project, 'context-compaction.json'), '{malformed');
     const env = { PI_CONTEXT_STRATEGY: 'model-soft' };
     const malformed = loadConfig({ agentDir: agent, projectDir: project, projectTrusted: true, env, flags: {} });
     assert.equal(malformed.warnings.length, 1);
     assert.match(malformed.warnings[0], /project configuration .*unreadable or invalid/);
-    assert.deepEqual([malformed.values.budgetTokens, malformed.values.strategy], [9000, 'model-soft']);
+    assert.deepEqual([malformed.values.capAtTokens, malformed.values.strategy], [9000, 'model-soft']);
     // Valid JSON that is not an object, and a path that cannot be read as a file.
     writeFileSync(resolve(project, 'context-compaction.json'), '[1]');
     assert.match(loadConfig({ agentDir: agent, projectDir: project, projectTrusted: true, env, flags: {} }).warnings[0], /must be a JSON object/);
@@ -89,13 +103,13 @@ test('strategy defaults to off: no selective tools, labels, meter or native comp
   assert.equal(resolveConfig({ env: {}, flags: {} }).sources.strategy, 'default');
 });
 
-test('strategy names are canonical: new names load, retired names warn and the default applies in every source', () => {
-  for (const name of ['off', 'auto-hard', 'model', 'model-soft', 'model-hard', 'timing']) {
+test('strategy names: off, model and model-soft load from every source; every other name warns and the default applies', () => {
+  for (const name of ['off', 'model', 'model-soft']) {
     assert.equal(resolveConfig({ agent: { strategy: name }, env: {}, flags: {} }).values.strategy, name);
     assert.equal(resolveConfig({ env: { PI_CONTEXT_STRATEGY: name }, flags: {} }).values.strategy, name);
     assert.equal(resolveConfig({ env: {}, flags: { 'compaction-strategy': name } }).values.strategy, name);
   }
-  for (const old of ['Ext-A', 'Ext-B', 'Int-A', 'Int-B-Soft', 'Int-B-Hard']) {
+  for (const old of ['auto-hard', 'model-hard', 'timing', 'Ext-A', 'Int-B-Soft']) {
     for (const input of [{ agent: { strategy: old } }, { env: { PI_CONTEXT_STRATEGY: old } }, { flags: { 'compaction-strategy': old } },
       { project: { strategy: old }, projectTrusted: true }]) {
       const result = resolveConfig({ env: {}, flags: {}, ...input });

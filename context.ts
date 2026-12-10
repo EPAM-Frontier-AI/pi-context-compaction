@@ -1,52 +1,82 @@
-// Unified entry point for context strategies; v1 timing implementation remains separate.
-import timing from './index.ts';
-import { registerGuard } from './guard.ts';
+// Entry point. Two independent parts, both measured in Pi's context tokens (`ctx.getContextUsage().tokens`):
+//  - strategy `model` / `model-soft`: collapse_context and retrieve_context tools, labelled events, a meter notice;
+//  - capAtTokens: when a run settles past the cap, ask Pi to compact (Pi's own summarizer), then continue the task.
+// Nothing here knows about a provider or a model: it reads Pi's messages and Pi's token estimate only.
+import { CONFIG_DIR_NAME, getAgentDir } from '@earendil-works/pi-coding-agent';
+import { join } from 'node:path';
+import { flagKeys, loadConfig, resolveConfig } from './config.mjs';
+import { createCap } from './cap.mjs';
 import { registerSelective } from './selective.ts';
-import { registerAuto } from './auto.ts';
-import { createMeter, branchIndex } from './meter.mjs';
 import { stamp } from './schema.mjs';
 
-export default function (pi) { setupContext(pi); }
+export default function (pi) {
+  for (const name of Object.values(flagKeys)) pi.registerFlag(name, { type: 'string', description: `Context compaction ${name}` });
+  let config;
+  let selective; // registered once, the first time a model strategy is active
+  const cap = createCap();
+  let lastFailure; // the latest manual-compaction failure Pi reported, to tell an abort from an error
 
-export function setupContext(pi, fixture = {}) {
-  const control = registerGuard(pi, fixture, { enableAuto: true });
-  let registrationError = false;
-  let selective; // set when a model-driven strategy is active
-  const meter = createMeter(); // session-local; cleared at session_start, no reload persistence
   pi.on('session_start', (_event, ctx) => {
-    meter.reset();
-    selective = undefined;
-    const mode = control.getConfig()?.values.strategy;
-    if (!control.isReady()) return;
-    registrationError = false;
+    cap.reset();
+    selective?.reset();
     try {
-      if (mode === 'timing') timing(pi);
-      if (['auto-hard', 'model-hard'].includes(mode)) registerAuto(pi, control);
-      if (['model', 'model-hard', 'model-soft'].includes(mode)) selective = registerSelective(pi, control);
+      const flags = Object.fromEntries(Object.values(flagKeys).map(name => [name, pi.getFlag(name)]));
+      config = loadConfig({ agentDir: getAgentDir(), projectDir: join(ctx.cwd, CONFIG_DIR_NAME),
+        projectTrusted: ctx.isProjectTrusted(), env: process.env, flags });
     } catch (error) {
-      registrationError = true;
-      pi.appendEntry('context-strategy-invalid', stamp({ strategy: mode, error: String(error) }));
-      console.error(`Context strategy setup failed: ${String(error)}`);
-      return;
+      // loadConfig reports problems as warnings; an unexpected failure still must not stop the session.
+      config = resolveConfig({ warnings: [`Configuration could not be loaded (${String(error)}); using defaults`] });
     }
-    if (ctx.hasUI) ctx.ui.setStatus('context-compaction', `context: ${mode}`);
+    const { strategy, warnAtTokens, capAtTokens } = config.values;
+    // A setup problem never stops the session: the model strategy stays inactive, and the warning is recorded.
+    if (['model', 'model-soft'].includes(strategy) && !selective) {
+      try { selective = registerSelective(pi, { getConfig: () => config }); }
+      catch (error) { config.warnings.push(`Model strategy setup failed (${String(error)}); the model strategy is inactive for this session`); }
+    }
+    for (const warning of config.warnings) {
+      console.error(`context-compaction: ${warning}`);
+      if (ctx.hasUI) ctx.ui.notify(`context-compaction: ${warning}`, 'warning');
+    }
+    pi.appendEntry('context-compaction-config', stamp({ strategy, warnAtTokens, capAtTokens, unit: 'tokens',
+      sources: config.sources, warnings: config.warnings, automaticCompactionEnabled: pi.getSettings().compaction?.enabled !== false }));
+    if (ctx.hasUI) ctx.ui.setStatus('context-compaction', `context: ${strategy}${capAtTokens ? `, cap ${capAtTokens}` : ''}`);
   });
-  pi.on('before_agent_start', (_event, ctx) => { if (registrationError) ctx.abort(); });
+
   pi.registerCommand('context-compaction', {
     description: 'Show the effective context-compaction configuration',
     handler: async (_args, ctx) => {
-      if (ctx.hasUI) ctx.ui.notify(JSON.stringify(control.getConfig()?.values ?? { error: 'invalid configuration' }), 'info');
+      if (ctx.hasUI) ctx.ui.notify(JSON.stringify(config?.values ?? { error: 'not configured' }), 'info');
     },
   });
-  pi.on('before_provider_request', (event, ctx) => {
-    const config = control.getConfig()?.values;
-    if (!config || !['model', 'model-hard', 'model-soft'].includes(config.strategy)) return;
-    if (selective?.consumeLabelsSkipped()) return; // an unlabelled request gets no meter notice
-    try {
-      const { payload, attempt } = meter.apply(event.payload, config, branchIndex(ctx.sessionManager.buildSessionProjection().entries, ctx.sessionManager.getBranch()));
-      // A recorded attempt is not a delivery claim: guard or transport may still block this request.
-      if (attempt) pi.appendEntry('context-meter-attempt', stamp(attempt));
-      return payload;
-    } catch { return; }
+
+  pi.on('session_compact_failed', (event) => { if (event.reason === 'manual') lastFailure = event; });
+
+  // The cap. `agent_settled` is final: Pi will not continue by itself, so compacting here cannot interrupt a turn.
+  pi.on('agent_settled', async (event, ctx) => {
+    const capAtTokens = config?.values.capAtTokens;
+    if (!capAtTokens || event.aborted) return;
+    const tokens = ctx.getContextUsage()?.tokens ?? null;
+    if (!cap.check(tokens, capAtTokens)) return;
+    lastFailure = undefined;
+    const record = (fields) => pi.appendEntry('context-cap-compaction', stamp({ tokensBefore: tokens, capAtTokens, ...fields }));
+    // Awaited, so a run that ends right after this boundary (print mode) does not cancel the compaction on its way out.
+    await new Promise<void>((resolve) => {
+      const failed = (error) => {
+        record({ firstKeptEntryId: null, outcome: lastFailure?.aborted ? 'aborted' : 'failed', error: error.message });
+        resolve();
+      };
+      try {
+        ctx.compact({
+          onComplete: (result) => {
+            record({ tokensBefore: result.tokensBefore ?? tokens, firstKeptEntryId: result.firstKeptEntryId, outcome: 'completed' });
+            cap.compacted(result.estimatedTokensAfter, capAtTokens);
+            pi.sendMessage({ customType: 'context-cap-continue', content: 'Context was compacted. Continue the task.', display: false,
+              details: stamp() }, { triggerTurn: true });
+            resolve();
+          },
+          onError: failed,
+        });
+      } catch (error) { failed(error instanceof Error ? error : new Error(String(error))); }
+    });
   });
 }
