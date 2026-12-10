@@ -8,7 +8,7 @@ type: AFK
 
 Nothing has been released since 0.1.0, and 0.1.0 itself has no tag. Everything since then sits under "Unreleased": the unified entry point, `model-soft`, `collapse_context` and `retrieve_context`, and the hard modes. `package.json` still says 0.1.0. The README's only pinning advice is "append `@` and a commit hash".
 
-Another repository wants to install the package at project scope, in `model-soft` mode with the soft cap (005) and the warn-and-continue behaviour (006), on non-OpenRouter models, by a released version. It can't until a release exists.
+Another repository wants to install the package at project scope, in `model-soft` mode with the turn-boundary cap (005) and the warn-and-continue behaviour (006), on non-OpenRouter models, by a released version. It can't until a release exists. This is a breaking release: settings renamed, unit changed, OpenRouter-only route removed.
 
 - Move the Unreleased entries under `## 0.2.0`, leaving an empty `## Unreleased` above it. Set `package.json` to `0.2.0`.
 - Tag `v0.2.0`. Tag the 0.1.0 commit `v0.1.0` too, if it can be identified.
@@ -27,7 +27,7 @@ Another repository wants to install the package at project scope, in `model-soft
 
   Record which model was used and the approximate cost.
   - **Project scope.** Install from the tag into a trusted scratch project's `.pi/settings.json`, next to several other common packages (e.g. pi-intercom, pi-retry) and one extension that supplies its own compaction summary on `session_before_compact`.
-  - **Config from the project file.** `.pi/context-compaction.json` (`model-soft`, a low warning such as 3000 and a low `capTokens` such as 8000) is picked up. The config entry shows `sources.strategy: project`.
+  - **Config from the project file.** `.pi/context-compaction.json` (`model-soft`, a low warning such as 3000 and a low cap such as 8000, using 005's setting names) is picked up. The config entry shows `sources.strategy: project`.
   - A request carries the soft-threshold notice.
   - One `collapse_context` succeeds and leaves a `context-collapse` entry.
   - One `retrieve_context` returns an archived message.

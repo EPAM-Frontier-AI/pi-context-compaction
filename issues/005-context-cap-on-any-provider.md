@@ -1,38 +1,37 @@
 ---
 id: "005"
-title: A context cap that works on any provider, measured in Pi's tokens
+title: Caps that work on any provider, measured in Pi's tokens (remove the OpenRouter-only route)
 type: AFK
 ---
 
 ## What to build
 
-Pi works with many providers, but this extension's only cap (`auto-hard`/`model-hard`) works on one route: its own `guarded-openrouter` provider, with four allow-listed model IDs (`guard.ts` `IDS`). The guard wraps that provider to measure the exact outgoing bytes. That was what the Terminal-Bench study needed, and it shipped as the only cap. Anyone on another provider gets a nudge (`model-soft`) and no cap.
+This is a general Pi plugin, meant to be released and used on whatever provider a Pi user runs. Its caps (`auto-hard`, `model-hard`) instead work only through its own `guarded-openrouter` provider, with four allow-listed model IDs (`guard.ts` `IDS`, `allowedModel`, `hardSettingsReady`). Anyone on another provider gets a nudge and no cap.
 
-Add a cap for the model-managed soft mode that works on any provider:
+Make the plugin provider-independent and simpler. Compatibility with earlier settings and earlier study conditions is **not** required. Remove what this replaces; don't keep it alongside.
 
-- **New setting `capTokens`** (default 0, meaning off), usable with `model-soft`. Read it from the same sources and in the same precedence as the other settings (`config.mjs`).
-- **Behaviour.** When a run settles (`agent_settled`, not mid-turn) and the context is at or above `capTokens`, the extension asks Pi to compact (`ctx.compact()`).
-  - Pi's own summarizer writes the summary. Any extension hooked on `session_before_compact` still applies.
-  - The extension then continues the task, the same way the legacy `timing` mode continues after `compact_context`.
-  - It records a `context-cap-compaction` entry: tokens before, cap, and the outcome.
-- **Guarantee, stated in the README.** "Compacts at the next turn boundary once over the cap". It is not "no request exceeds the cap": one long turn can overshoot, and Pi's own overflow handling remains the last resort. The strict byte cap stays as the OpenRouter study modes. They are documented as such, not as the general way to cap.
-- **One unit.** Measure the soft warning, the cap and the per-request notice in Pi's own context estimate (`ctx.getContextUsage().tokens`, which the legacy mode already uses). Then they match Pi's `tokensBefore` and any compaction log.
-  - Keep the bytes/4 unit only where the strict guard needs it.
-  - Rename or document `warningTokens` so its unit is no longer ambiguous.
-  - Record the unit in `context-compaction-config`.
+- **One unit: Pi's context tokens** (`ctx.getContextUsage().tokens`, as the legacy mode already uses) for the warning, the caps and the per-request notice. That's the same number Pi reports as `tokensBefore`. Remove the bytes/4 "local units" as a user-facing unit. Rename the settings so the unit is plain (e.g. `warnAtTokens`, `capAtTokens`) and drop the old names.
+- **Turn-boundary cap on any provider** (the everyday cap).
+  - **When it fires:** when a run settles past `capAtTokens`, the plugin asks Pi to compact (`ctx.compact()`), then continues the task, the way the legacy `timing` mode continues after `compact_context`. It never fires mid-turn.
+  - **What writes the summary:** Pi's own summarizer, so any extension on `session_before_compact` still applies.
+  - **What it records:** a `context-cap-compaction` entry with tokens before, the cap and the outcome.
+  - **Modes:** it works with `model-soft` (the nudge and the collapse tool) and with plain automatic use.
+- **Hard cap on any provider, or none.**
+  - **Option A, provider-independent.** If a strict per-request limit can be enforced without wrapping a provider, keep it: check the outgoing request in Pi's `before_provider_request` hook and refuse it if it's over. Register last, and document what a later handler could still change. Then delete `guarded-openrouter`, the allow-list and the settings checks that only served it.
+  - **Option B, remove it.** If not, remove the hard modes and their provider route entirely.
+  - Either way, nothing is tied to one provider or model list.
+- **Simplify while here.** Remove code that only served the old study setup. Keep the README short: what each mode does, its guarantee, and how to configure it.
 - **Stays generic.** No knowledge of teams, roles, session names or any particular repository.
 
 ## Acceptance criteria
 
 - [ ] **Offline tests.**
-  - The cap fires at a turn boundary over the cap.
-  - It doesn't fire under the cap, or mid-turn.
-  - It fires once per crossing, and re-arms after the context drops.
-  - A failed compaction is recorded and doesn't loop.
-  - It works with a provider other than OpenRouter (a fake one).
-- [ ] **Live dry run (`proof: runtime`)** on Pi 1.8.0. Use one cheap model: either
-  - `openrouter/openai/gpt-6-luna` through Pi's OpenRouter auth; or
-  - `openai/subq-savant-1.4` as a custom OpenAI-compatible provider at `https://api.subq.ai/v1`, with `SUBQ_API_KEY` taken from the environment (never written to project files).
+  - The turn-boundary cap fires once per crossing, never mid-turn, and re-arms after the context drops. A failed compaction is recorded and doesn't loop.
+  - Every remaining mode works with at least two fake providers of different API kinds.
+  - No provider or model allow-list remains (a test greps the source).
+- [ ] **Live dry run (`proof: runtime`)** on Pi 1.8.0 with one cheap model. Use either
+  - `openai/subq-savant-1.4` as a custom OpenAI-compatible provider at `https://api.subq.ai/v1`, with `SUBQ_API_KEY` from the environment, never written to project files; or
+  - `openrouter/openai/gpt-6-luna` through Pi's OpenRouter auth.
 
   With `model-soft`, a low warning (e.g. 3000) and a low cap (e.g. 8000):
   - the warning appears;
@@ -40,8 +39,8 @@ Add a cap for the model-managed soft mode that works on any provider:
   - the task continues;
   - the entries are in the session file.
 
-  Record which model was used and the approximate cost.
-- [ ] README: one short section on the soft cap, its guarantee, and how it differs from the strict study modes.
+  If a hard cap remains, show that it refuses one oversized request on the same provider. Record the model and the approximate cost.
+- [ ] README and CHANGELOG describe the break plainly: settings renamed, unit changed, and the OpenRouter-only route removed.
 
 ## Blocked by
 
