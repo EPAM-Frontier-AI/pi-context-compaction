@@ -3,7 +3,8 @@ import { getBuiltinModel } from '@earendil-works/pi-ai/providers/all';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/compat';
 import { CONFIG_DIR_NAME, getAgentDir } from '@earendil-works/pi-coding-agent';
 import { join } from 'node:path';
-import { flagKeys, loadConfig } from './config.mjs';
+import { flagKeys, loadConfig, resolveConfig } from './config.mjs';
+import { stamp } from './schema.mjs';
 import { estimateRequest } from './budget.mjs';
 import { oldestEviction, newestActiveGroupSize, pairingProblem } from './fallback.mjs';
 import { planAutoCompaction } from './auto.mjs';
@@ -48,11 +49,14 @@ export function registerGuard(pi, fixture = {}, guardOptions = {}) {
       const flags = Object.fromEntries(Object.values(flagKeys).map(name => [name, pi.getFlag(name)]));
       config = loadConfig({ agentDir: getAgentDir(), projectDir: join(ctx.cwd, CONFIG_DIR_NAME),
         projectTrusted: ctx.isProjectTrusted(), env: process.env, flags });
-      ({ strategy, budgetTokens: budget } = config.values);
     } catch (error) {
-      pi.appendEntry('context-compaction-config', { guardReady: false, error: String(error) });
-      console.error(`CONTEXT_BUDGET invalid configuration: ${String(error)}`);
-      return;
+      // loadConfig reports problems as warnings; an unexpected failure still must not stop the session.
+      config = resolveConfig({ warnings: [`Configuration could not be loaded (${String(error)}); using defaults`] });
+    }
+    ({ strategy, budgetTokens: budget } = config.values);
+    for (const warning of config.warnings) {
+      console.error(`context-compaction: ${warning}`);
+      if (ctx.hasUI) ctx.ui.notify(`context-compaction: ${warning}`, 'warning');
     }
     const automaticCompactionEnabled = pi.getSettings().compaction?.enabled !== false;
     selectedModelId = ctx.model?.id;
@@ -60,8 +64,8 @@ export function registerGuard(pi, fixture = {}, guardOptions = {}) {
     capped = ['auto-hard', 'model-hard'].includes(strategy);
     ready = capped ? hardSettingsReady(ctx.model) && allowedModel(ctx.model) && sourceModel?.api === 'openai-completions' && sourceModel.baseUrl === baseUrl
       : ctx.model?.provider !== 'guarded-openrouter';
-    pi.appendEntry('context-compaction-config', { ...config.values, sources: config.sources, automaticCompactionEnabled,
-      metric: 'utf8-bytes-div4-plus-1600-per-inline-image', guardReady: capped ? ready : null });
+    pi.appendEntry('context-compaction-config', stamp({ ...config.values, sources: config.sources, warnings: config.warnings, automaticCompactionEnabled,
+      metric: 'utf8-bytes-div4-plus-1600-per-inline-image', guardReady: capped ? ready : null }));
     if (!ready) console.error('CONTEXT_BUDGET guard not ready; check provider/model and compaction.enabled=false');
   });
   pi.on('before_agent_start', (_event, ctx) => {
@@ -85,11 +89,12 @@ export function registerGuard(pi, fixture = {}, guardOptions = {}) {
       if (!error) {
         halted = true;
         return { entries: [...event.entries, { type: 'custom', customType: 'context-auto-failed',
-          data: { reason: 'missing-auto-trigger-error' } }] };
+          data: stamp({ reason: 'missing-auto-trigger-error' }) }] };
       }
       autoBoundaryReady = true;
       return { entries: [...event.entries, { type: 'context_edit', targetId: error.id, replacement: null },
-        { type: 'custom', customType: 'context-auto-trigger', data: { units: pendingAuto.units, budgetTokens: budget } }] };
+        { type: 'custom', customType: 'context-auto-trigger',
+          data: stamp({ units: pendingAuto.units, budgetTokens: budget }) }] };
     }
     if (!pendingFailure || !pendingFailure.task) return;
     const failure = pendingFailure;
@@ -104,10 +109,11 @@ export function registerGuard(pi, fixture = {}, guardOptions = {}) {
     if (!targets) {
       halted = true;
       return { entries: [...event.entries, { type: 'custom', customType: 'context-cap-exhausted',
-        data: { strategy, failedFits, budgetTokens: budget, units: failure.units, reason: failure.reason } }] };
+          data: stamp({ strategy, failedFits, budgetTokens: budget, units: failure.units, reason: failure.reason }) }] };
     }
     return { entries: [...event.entries, ...[...targets, error.id].map(targetId => ({ type: 'context_edit', targetId, replacement: null })),
-      { type: 'custom', customType: 'context-cap-eviction', data: { targets, failedFits, units: failure.units } }], continue: true };
+      { type: 'custom', customType: 'context-cap-eviction',
+          data: stamp({ targets, failedFits, units: failure.units }) }], continue: true };
   });
   pi.on('agent_settled', async (event, ctx) => {
     if (!pendingAuto || !autoBoundaryReady) return;
@@ -119,16 +125,16 @@ export function registerGuard(pi, fixture = {}, guardOptions = {}) {
     }));
     if (!outcome.ok || halted) {
       halted = true;
-      pi.appendEntry('context-auto-failed', { reason: outcome.message ?? 'compaction failed' });
+      pi.appendEntry('context-auto-failed', stamp({ reason: outcome.message ?? 'compaction failed' }));
       return;
     }
-    pi.sendMessage({ customType: 'context-auto-continue', content: 'Continue the task.', display: false }, { triggerTurn: true });
+    pi.sendMessage({ customType: 'context-auto-continue', content: 'Continue the task.', display: false, details: stamp() }, { triggerTurn: true });
   });
   pi.on('session_compact_failed', (event) => {
     if (!pendingFailure || pendingFailure.task) return;
     halted = true;
-    pi.appendEntry('context-cap-exhausted', { strategy, failedFits, budgetTokens: budget,
-      units: pendingFailure.units, reason: `summary-${pendingFailure.reason}`, aborted: event.aborted });
+    pi.appendEntry('context-cap-exhausted', stamp({ strategy, failedFits, budgetTokens: budget,
+      units: pendingFailure.units, reason: `summary-${pendingFailure.reason}`, aborted: event.aborted }));
     pendingFailure = undefined;
   });
   const native = openAICompletionsApi();
@@ -144,9 +150,9 @@ export function registerGuard(pi, fixture = {}, guardOptions = {}) {
         const transformed = await options?.onPayload?.(payload, m);
         const final = transformed === undefined ? payload : transformed;
         const task = options?.sessionId === sessionId;
-        const record = (units, outcome) => pi.appendEntry('context-request-check', {
+        const record = (units, outcome) => pi.appendEntry('context-request-check', stamp({
           kind: task ? 'task' : 'summary', units, budget, outcome,
-        });
+        }));
         let units;
         try {
           if (!final || final.model !== model.id) throw new Error('model changed');
@@ -162,7 +168,7 @@ export function registerGuard(pi, fixture = {}, guardOptions = {}) {
           const problem = pairingProblem(sessionManager.buildSessionProjection().entries);
           if (problem) {
             record(null, 'unsupported');
-            pi.appendEntry('context-projection-unsafe', { reason: problem });
+            pi.appendEntry('context-projection-unsafe', stamp({ reason: problem }));
             halted = true;
             throw new Error(`CONTEXT_BUDGET unsafe projection: ${problem}`);
           }
@@ -172,7 +178,7 @@ export function registerGuard(pi, fixture = {}, guardOptions = {}) {
           try { feasible = autoFeasible(); }
           catch {
             halted = true;
-            pi.appendEntry('context-projection-unsafe', { reason: 'projection-error' });
+            pi.appendEntry('context-projection-unsafe', stamp({ reason: 'projection-error' }));
             throw new Error('CONTEXT_BUDGET unsafe projection: projection-error');
           }
           if (feasible) {
@@ -181,7 +187,7 @@ export function registerGuard(pi, fixture = {}, guardOptions = {}) {
             throw new Error('CONTEXT_AUTO_COMPACT');
           }
           // Nothing older can be summarized yet: stay armed and re-check as history grows; no halt and no disarm.
-          pi.appendEntry('context-auto-deferred', { units, budget, keepRecentEvents: config.values.keepRecentEvents });
+          pi.appendEntry('context-auto-deferred', stamp({ units, budget, keepRecentEvents: config.values.keepRecentEvents }));
         }
         if (units > budget) {
           record(units, 'blocked');

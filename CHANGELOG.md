@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Problems warn and the session continues; there is no strict switch. An unknown setting is ignored. A bad value is ignored and the next lower source (or the default) applies to that key. An unreadable or invalid config file counts as absent. Warnings go to `ctx.ui.notify` (when there is a UI) and stderr, and into a `warnings` list on the `context-compaction-config` entry. A request whose labels can't be matched is sent unlabelled with no meter notice and a `context-labels-skipped` entry with a reason code; the next request tries labelling again. `context-dispatch-blocked` is no longer written. Only a hard budget refusing an oversized request still stops a request. Every entry the extension writes now carries `schemaVersion: 1`. The tests pin Pi 1.7.0.
+
 - Add a small [issue backlog](issues/BACKLOG.md) for native-compaction preservation and two observed or identified reliability risks. Documentation only.
 
 - List the extension’s tools before installation, report archive retrieval alongside NVIDIA’s NOOA findings, and explain how [native compaction affects access to older messages](docs/history-access.md). Documentation only.

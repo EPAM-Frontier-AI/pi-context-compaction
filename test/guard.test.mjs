@@ -192,12 +192,24 @@ test('three failed fits in either capped strategy terminate with a native marker
   }
 });
 
-test('retired strategy names stop the guarded route with a config error and no dispatch', () => {
+test('retired strategy names warn in the config entry; the guarded route then has no cap, so it does not dispatch', () => {
   for (const old of ['Ext-A', 'Ext-B', 'Int-A', 'Int-B-Soft', 'Int-B-Hard']) {
     const result = run({ strategy: old });
     assert.equal(result.fetch.length, 0, old);
     const record = result.entries.find(e => e.type === 'custom' && e.customType === 'context-compaction-config');
-    assert.equal(record?.data.guardReady, false, old);
-    assert.match(String(record?.data.error), /Invalid context strategy/, old);
+    assert.equal(record?.data.strategy, 'off', old);
+    assert.match(String(record?.data.warnings), /Invalid context strategy/, old);
+    assert.equal(record?.data.schemaVersion, 1, old);
   }
+});
+
+test('a config file with an unknown key and a bad value warns, and the session still runs a turn', () => {
+  const result = run({ strategy: 'model-hard', budget: 12000, agentConfig: { bogus: 1, warningTokens: 'many', keepRecentEvents: 3 } });
+  assert.equal(result.fetch.length, 1, result.stderr);
+  const record = result.entries.find(e => e.type === 'custom' && e.customType === 'context-compaction-config');
+  assert.equal(record.data.warnings.length, 2);
+  assert.match(record.data.warnings[0], /Unknown agent setting "bogus"/);
+  assert.match(record.data.warnings[1], /agent setting warningTokens/);
+  assert.equal(record.data.keepRecentEvents, 3, 'valid keys keep their values');
+  assert.match(result.stderr, /context-compaction: Unknown agent setting "bogus"/);
 });

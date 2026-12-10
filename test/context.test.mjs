@@ -132,7 +132,7 @@ test('native request-check rows match local task/summary dispatches and blocked 
   assert.ok(allowed.some(row => row.kind === 'task'));
   assert.ok(allowed.some(row => row.kind === 'summary'));
   assert.ok(checks.some(row => row.kind === 'task' && row.outcome === 'auto-trigger'));
-  assert.ok(checks.every(row => row.budget === budget && Object.keys(row).sort().join(',') === 'budget,kind,outcome,units'));
+  assert.ok(checks.every(row => row.budget === budget && Object.keys(row).sort().join(',') === 'budget,kind,outcome,schemaVersion,units'));
   const taskBlocked = run('model-hard', { budget: 1 });
   assert.equal(taskBlocked.fetch.length, 0);
   assert.ok(taskBlocked.entries.some(e => e.type === 'custom' && e.customType === 'context-request-check' &&
@@ -253,16 +253,26 @@ test('labels appear only for selective strategies and never change the stock too
   assert.match(JSON.stringify(labelled.fetch[1].body.messages), /\[id:[0-9a-f]+\]/, 'later selectable events are labelled');
 });
 
-test('ambiguous projection aborts before any provider dispatch', () => {
-  const result = run('model', { mutate: 'context' });
-  assert.equal(result.fetch.length, 0, `${result.stderr}\n${result.stdout}`);
-  assert.ok(result.entries.some(e => e.type === 'custom' && e.customType === 'context-dispatch-blocked' && /^projection-/.test(e.data.reason)));
+// A request whose labels cannot be matched is sent unlabelled, without a meter notice; the session continues and
+// records `context-labels-skipped` with a fixed reason code instead of blocking dispatch.
+function assertSentUnlabelled(result, reason, note) {
+  assert.equal(result.fetch.length, 1, `${note}\n${result.stderr}\n${result.stdout}`);
+  assert.doesNotMatch(JSON.stringify(result.fetch[0].body.messages), /\[id:|Context estimate/, note);
+  const skipped = result.entries.filter(e => e.type === 'custom' && e.customType === 'context-labels-skipped');
+  assert.equal(skipped.length, 1, note);
+  assert.match(skipped[0].data.reason, reason, note);
+  assert.deepEqual(Object.keys(skipped[0].data), ['schemaVersion', 'reason'], note);
+  assert.equal(skipped[0].data.schemaVersion, 1);
+  assert.ok(!result.entries.some(e => e.type === 'custom' && e.customType === 'context-dispatch-blocked'), note);
+  assert.ok(!result.entries.some(e => e.type === 'message' && e.message?.role === 'assistant' && e.message.stopReason === 'aborted'), note);
+}
+
+test('ambiguous projection sends the request unlabelled and continues', () => {
+  assertSentUnlabelled(run('model', { mutate: 'context' }), /^projection-/, 'context');
 });
 
-test('a context_with_system transform that runs before the snapshot check aborts before any provider dispatch', () => {
-  const result = run('model-soft', { mutate: 'context_with_system', warning: 100000 });
-  assert.equal(result.fetch.length, 0, `${result.stderr}\n${result.stdout}`);
-  assert.ok(result.entries.some(e => e.type === 'custom' && e.customType === 'context-dispatch-blocked' && e.data.reason === 'label-mismatch'));
+test('a context_with_system transform that runs before the snapshot check sends the request unlabelled and continues', () => {
+  assertSentUnlabelled(run('model-soft', { mutate: 'context_with_system', warning: 100000 }), /^label-mismatch$/, 'context_with_system');
 });
 
 test('hard guard counts the labelled final payload, and a disturbed label on the capped route aborts before dispatch', () => {
@@ -271,37 +281,56 @@ test('hard guard counts the labelled final payload, and a disturbed label on the
   const allowed = legal.entries.filter(e => e.type === 'custom' && e.customType === 'context-request-check' && e.data.outcome === 'allowed').map(e => e.data.units);
   assert.deepEqual(allowed, legal.fetch.map(r => estimateRequest(r.body)));
   const disturbed = run('model-hard', { mutate: 'context_with_system', budget: 20000 });
-  assert.equal(disturbed.fetch.length, 0, `${disturbed.stderr}\n${disturbed.stdout}`);
-  assert.ok(disturbed.entries.some(e => e.type === 'custom' && e.customType === 'context-dispatch-blocked' && e.data.reason === 'label-mismatch'));
+  assertSentUnlabelled(disturbed, /^label-mismatch$/, 'capped route');
+  assert.ok(disturbed.entries.some(e => e.type === 'custom' && e.customType === 'context-request-check' && e.data.outcome === 'allowed'), 'the cap still checks the request');
 });
 
-test('labelled snapshot is checked at the visible boundary: in-place label forgery, content change and copy abort before dispatch', () => {
+test('labelled snapshot is checked at the visible boundary: in-place label forgery, content change and copy send the request unlabelled', () => {
   for (const strategy of ['model-soft', 'model-hard']) {
     for (const mutate of ['late-label-text', 'late-content', 'late-copy']) {
-      const result = run(strategy, { mutate, budget: 20000 });
-      assert.equal(result.fetch.length, 0, `${strategy} ${mutate}\n${result.stderr}\n${result.stdout}`);
-      assert.ok(result.entries.some(e => e.type === 'custom' && e.customType === 'context-dispatch-blocked' && e.data.reason === 'label-mismatch'), `${strategy} ${mutate}`);
+      assertSentUnlabelled(run(strategy, { mutate, budget: 20000 }), /^label-mismatch$/, `${strategy} ${mutate}`);
     }
   }
 });
 
-test('a context transform that breaks the session projection aborts before dispatch with a fixed reason code', () => {
-  const result = run('model', { mutate: 'context-content' });
-  assert.equal(result.fetch.length, 0, `${result.stderr}\n${result.stdout}`);
-  const blocked = result.entries.find(e => e.type === 'custom' && e.customType === 'context-dispatch-blocked');
-  assert.equal(blocked?.data.reason, 'projection-content');
-  assert.deepEqual(Object.keys(blocked.data), ['reason']);
+test('a context transform that breaks the session projection sends the request unlabelled with a fixed reason code', () => {
+  assertSentUnlabelled(run('model', { mutate: 'context-content' }), /^projection-content$/, 'context-content');
 });
 
-test('a snapshot that cannot be serialized blocks dispatch with a fixed label-error code', () => {
+test('a snapshot that cannot be serialized sends the request unlabelled with a fixed label-error code', () => {
   for (const strategy of ['model-soft', 'model-hard']) {
     for (const mutate of ['context_with_system-cycle', 'context_with_system-bigint']) {
       const result = run(strategy, { mutate, budget: 20000 });
-      assert.equal(result.fetch.length, 0, `${strategy} ${mutate}\n${result.stderr}\n${result.stdout}`);
-      assert.ok(result.entries.some(e => e.type === 'custom' && e.customType === 'context-dispatch-blocked' && e.data.reason === 'label-error'), `${strategy} ${mutate}`);
+      assertSentUnlabelled(result, /^label-error$/, `${strategy} ${mutate}`);
     }
   }
 });
+
+test('the next request tries labelling again after a skipped one', () => {
+  const result = run('model-soft', { mutate: 'context-content-once', scenario: 'selective', warning: 100000 });
+  assert.ok(result.fetch.length >= 2, `${result.stderr}\n${result.stdout}`);
+  assert.doesNotMatch(JSON.stringify(result.fetch[0].body.messages), /\[id:|Context estimate/, 'the first request is unlabelled, without a notice');
+  assert.match(JSON.stringify(result.fetch[1].body.messages), /\[id:[0-9a-f]+\]/, 'the next request is labelled');
+  assert.match(JSON.stringify(result.fetch[1].body.messages), /Context estimate/, 'and carries the notice again');
+  assert.equal(result.entries.filter(e => e.type === 'custom' && e.customType === 'context-labels-skipped').length, 1);
+  assert.ok(result.entries.some(e => e.type === 'custom' && e.customType === 'context-collapse'), 'the model can still collapse');
+});
+
+test('every entry the plugin writes carries schemaVersion 1', () => {
+  const seen = new Set();
+  for (const [strategy, options] of [['model-soft', { scenario: 'selective', warning: 1 }], ['model-hard', { scenario: 'selective', budget: 20000 }],
+    ['auto-hard', { scenario: 'auto', budget: 6000 }], ['timing', {}], ['model', { mutate: 'context' }]]) {
+    for (const e of run(strategy, options).entries) {
+      if (e.type === 'custom' && /^context-/.test(e.customType)) { assert.equal(e.data?.schemaVersion, 1, `${strategy} ${e.customType}`); seen.add(e.customType); }
+      if (e.type === 'custom_message' && /^context-/.test(e.customType)) { assert.equal(e.details?.schemaVersion, 1, `${strategy} ${e.customType}`); seen.add(e.customType); }
+      if (e.type === 'compaction' && e.fromHook && e.details?.strategy) { assert.equal(e.details.schemaVersion, 1, `${strategy} compaction details`); seen.add('compaction'); }
+    }
+  }
+  for (const name of ['context-compaction-config', 'context-meter-attempt', 'context-collapse', 'context-request-check', 'context-labels-skipped']) {
+    assert.ok(seen.has(name), `${name} was exercised`);
+  }
+});
+
 
 // Slice 1 helpers: real serialized request bodies (Pi's OpenAI-completions serializer), read-only.
 function assertAdjacency(messages) {
@@ -502,7 +531,7 @@ test('an unpaired native projection is refused before dispatch with a fixed mark
     for (const row of result.fetch) assertAdjacency(row.body.messages);
     const marker = result.entries.find(e => e.type === 'custom' && e.customType === 'context-projection-unsafe');
     assert.equal(marker?.data.reason, 'unanswered-call', strategy);
-    assert.deepEqual(Object.keys(marker.data), ['reason']);
+    assert.deepEqual(Object.keys(marker.data), ['schemaVersion', 'reason']);
     assert.ok(result.entries.some(e => e.type === 'message' && e.message?.role === 'assistant' && e.message.stopReason === 'error' &&
       /CONTEXT_BUDGET unsafe projection: unanswered-call/.test(e.message.errorMessage ?? '')), `${strategy}: classified error`);
   }

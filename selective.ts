@@ -1,11 +1,14 @@
 import { Type } from 'typebox';
 import { truncateHead } from '@earendil-works/pi-coding-agent';
 import { selectRange } from './selective.mjs';
-import { AmbiguousContextMapping, labelContext, snapshotOf } from './labels.mjs';
+import { AmbiguousContextMapping, labelContext, snapshotOf, stripLabels } from './labels.mjs';
+import { stamp } from './schema.mjs';
 
 // Register only for model-driven strategies, after configuration is resolved.
 // Exposes exactly collapse_context and retrieve_context. Selectable events are labelled inline with their
-// session entry IDs for this request only; a mapping that cannot be proven aborts the run before dispatch.
+// session entry IDs for this request only. A mapping that cannot be proven does not stop the run: that request goes
+// out unlabelled (and without a meter notice), a `context-labels-skipped` entry records why, and the next request
+// tries again.
 export function registerSelective(pi, control) {
   // Static, condition-specific timing guidance: only the hard arm names the 85% budget point.
   const hardValues = control?.getConfig?.()?.values;
@@ -15,12 +18,12 @@ export function registerSelective(pi, control) {
   // The summary takes the place of the first selected event. Its header lists every archived ID, including the holder's
   // own original and any archive a reused summary carried, so retrieve_context can still reach each one.
   const archiveOf = (branch, id) => branch.findLast(e => e.type === 'custom' && e.customType === 'context-collapse' && e.data?.holder === id)?.data?.archived ?? [];
-  let blocked = false;
-  // Pi swallows hook exceptions, so abort first; the diagnostic write must not decide whether dispatch stops.
-  const block = (ctx, reason) => {
-    blocked = true;
-    ctx.abort();
-    try { pi.appendEntry('context-dispatch-blocked', { reason }); } catch { /* the abort above already stops dispatch */ }
+  let skipped = false;
+  // The request goes out unlabelled. The diagnostic entry must never decide whether it does.
+  const skip = (reason) => {
+    skipped = true;
+    expectedSnapshot = undefined;
+    try { pi.appendEntry('context-labels-skipped', stamp({ reason })); } catch { /* the entry is diagnostic only */ }
   };
   pi.registerTool({
     name: 'collapse_context', label: 'Collapse context',
@@ -63,29 +66,28 @@ export function registerSelective(pi, control) {
         details: { id: params.id, truncated: truncated.truncated } };
     },
   });
-  // Label only this request's copy. The session projection is the source; any mismatch blocks dispatch.
+  // Label only this request's copy. The session projection is the source; any mismatch sends this request unlabelled.
   pi.on('context', (event, ctx) => {
-    expectedSnapshot = undefined; blocked = false;
+    expectedSnapshot = undefined; skipped = false;
     try {
       const initial = ctx.sessionManager.getBranch().find(e => e.type === 'message' && e.message.role === 'user');
       const labelled = labelContext(event.messages, ctx.sessionManager.buildSessionProjection().entries, initial?.id);
       expectedSnapshot = labelled.snapshot;
       if (labelled.positions.length) return { messages: labelled.messages };
     } catch (error) {
-      block(ctx, error instanceof AmbiguousContextMapping ? error.message : 'label-error');
+      skip(error instanceof AmbiguousContextMapping ? error.message : 'label-error');
     }
   });
   // Scope: this compares the exact labelled snapshot (label bytes and full message contents) with what this hook
   // receives. It covers changes made by context handlers and by context_with_system handlers that Pi runs before
   // this one. It does not cover handlers Pi runs after this hook, or before_provider_request handlers, and the
-  // hard guard counts request size only, not label semantics.
-  pi.on('context_with_system', (event, ctx) => {
-    if (blocked) { ctx.abort(); return; }
-    // Every failure path blocks explicitly: a throw here would otherwise be swallowed and the request dispatched.
+  // hard guard counts request size only, not label semantics. A mismatch removes our labels and sends the request.
+  pi.on('context_with_system', (event) => {
+    if (skipped) return;
     let snapshot;
     try { snapshot = snapshotOf(event.messages); }
-    catch { block(ctx, 'label-error'); return; }
-    if (snapshot !== expectedSnapshot) block(ctx, 'label-mismatch');
+    catch { skip('label-error'); return { messages: stripLabels(event.messages) }; }
+    if (snapshot !== expectedSnapshot) { skip('label-mismatch'); return { messages: stripLabels(event.messages) }; }
   });
   pi.on('turn_end', (event) => {
     if (!pending) return;
@@ -95,6 +97,8 @@ export function registerSelective(pi, control) {
     return { entries: [...event.entries,
       { type: 'context_edit', targetId: request.holder, replacement: { content: `${header}${request.summary}` } },
       ...request.targets.slice(1).map(targetId => ({ type: 'context_edit', targetId, replacement: null })),
-      { type: 'custom', customType: 'context-collapse', data: { targets: request.targets, holder: request.holder, archived: request.archived } }] };
+      { type: 'custom', customType: 'context-collapse', data: stamp({ targets: request.targets, holder: request.holder, archived: request.archived }) }] };
   });
+  // True once for a request that went out unlabelled, so the meter adds no notice to it.
+  return { consumeLabelsSkipped() { const was = skipped; skipped = false; return was; } };
 }

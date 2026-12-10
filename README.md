@@ -33,6 +33,10 @@ pi remove git:github.com/EPAM-Frontier-AI/pi-context-compaction
 | Remind the model when the conversation gets long | `model-soft`. Set a warning with e.g. `--compaction-warning 16000`; this is not a limit. |
 | Limit the size of each request | `auto-hard` lets Pi summarize; `model-hard` lets the model choose. |
 
+## What warns, and what stops
+
+A mistake in your settings or an edge case in labelling does not stop a session. An unknown setting is ignored, and an invalid value is ignored too, so the next source (or the default) applies to that key. A configuration file that can't be read is treated as absent. Each of these shows a warning, and the `context-compaction-config` entry in the session lists them under `warnings`. If a request's labels can't be matched to Pi's session, that one request goes out unlabelled and without a size notice, a `context-labels-skipped` entry records the reason, and the next request tries again. The only thing that refuses a request is a hard budget (`auto-hard`, `model-hard`) turning down one that is over its limit. Every entry the extension writes carries `schemaVersion: 1`.
+
 ## Experiment results
 
 **Letting the model choose usually saved money. It didn’t consistently solve more tasks.** We ran ten Terminal-Bench 2.1 tasks three times each. A pass meant finishing correctly before the deadline; all 30 attempts per setting counted, including interruptions.

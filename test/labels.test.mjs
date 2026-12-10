@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { labelContext, snapshotOf, AmbiguousContextMapping } from '../labels.mjs';
+import { labelContext, snapshotOf, stripLabels, AmbiguousContextMapping } from '../labels.mjs';
 
 const entry = (id, message, type = 'message') => ({ sourceEntry: { id, type, message }, messages: [message] });
 const sig = { type: 'thinking', thinking: 'private work', thinkingSignature: 'opaque-replay-data' };
@@ -123,4 +123,19 @@ test('snapshot detects a labelled message replaced by a copy with different cont
   copy.content[2].text = 'Rewritten answer.';
   const replaced = labelled.map((m, i) => i === 2 ? copy : m);
   assert.notEqual(snapshotOf(replaced), snapshot);
+});
+
+test('stripLabels removes only a leading label block, shallowly, and tolerates unserializable messages', () => {
+  const loop = {}; loop.self = loop;
+  const labelled = { role: 'user', content: [{ type: 'text', text: '[id:abc]\n' }, { type: 'text', text: 'body' }], loop };
+  const plain = { role: 'user', content: [{ type: 'text', text: 'body' }] };
+  const lookalike = { role: 'user', content: [{ type: 'text', text: '[id:abc]\nand more text' }] };
+  const stringy = { role: 'assistant', content: 'text' };
+  const [a, b, c, d] = stripLabels([labelled, plain, lookalike, stringy]);
+  assert.deepEqual(a.content, [{ type: 'text', text: 'body' }]);
+  assert.equal(a.loop, loop);
+  assert.equal(labelled.content.length, 2, 'input is not mutated');
+  assert.equal(b, plain);
+  assert.equal(c, lookalike, 'a label-like prefix inside real text stays');
+  assert.equal(d, stringy);
 });

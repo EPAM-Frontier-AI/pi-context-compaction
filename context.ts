@@ -4,25 +4,28 @@ import { registerGuard } from './guard.ts';
 import { registerSelective } from './selective.ts';
 import { registerAuto } from './auto.ts';
 import { createMeter, branchIndex } from './meter.mjs';
+import { stamp } from './schema.mjs';
 
 export default function (pi) { setupContext(pi); }
 
 export function setupContext(pi, fixture = {}) {
   const control = registerGuard(pi, fixture, { enableAuto: true });
   let registrationError = false;
+  let selective; // set when a model-driven strategy is active
   const meter = createMeter(); // session-local; cleared at session_start, no reload persistence
   pi.on('session_start', (_event, ctx) => {
     meter.reset();
+    selective = undefined;
     const mode = control.getConfig()?.values.strategy;
     if (!control.isReady()) return;
     registrationError = false;
     try {
       if (mode === 'timing') timing(pi);
       if (['auto-hard', 'model-hard'].includes(mode)) registerAuto(pi, control);
-      if (['model', 'model-hard', 'model-soft'].includes(mode)) registerSelective(pi, control);
+      if (['model', 'model-hard', 'model-soft'].includes(mode)) selective = registerSelective(pi, control);
     } catch (error) {
       registrationError = true;
-      pi.appendEntry('context-strategy-invalid', { strategy: mode, error: String(error) });
+      pi.appendEntry('context-strategy-invalid', stamp({ strategy: mode, error: String(error) }));
       console.error(`Context strategy setup failed: ${String(error)}`);
       return;
     }
@@ -38,10 +41,11 @@ export function setupContext(pi, fixture = {}) {
   pi.on('before_provider_request', (event, ctx) => {
     const config = control.getConfig()?.values;
     if (!config || !['model', 'model-hard', 'model-soft'].includes(config.strategy)) return;
+    if (selective?.consumeLabelsSkipped()) return; // an unlabelled request gets no meter notice
     try {
       const { payload, attempt } = meter.apply(event.payload, config, branchIndex(ctx.sessionManager.buildSessionProjection().entries, ctx.sessionManager.getBranch()));
       // A recorded attempt is not a delivery claim: guard or transport may still block this request.
-      if (attempt) pi.appendEntry('context-meter-attempt', attempt);
+      if (attempt) pi.appendEntry('context-meter-attempt', stamp(attempt));
       return payload;
     } catch { return; }
   });

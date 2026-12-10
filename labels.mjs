@@ -50,6 +50,18 @@ export function snapshotOf(messages) {
   return JSON.stringify(messages.filter(message => message.role !== 'system'));
 }
 
+// Removes the leading label block (a text block that is exactly `[id:…]\n`) from every message, shallowly: it must work
+// on a request that could not be serialized. Used when a request cannot be proven to match the session projection, so
+// it is sent unlabelled rather than stopped.
+const LABEL_BLOCK = /^\[id:[^\]\r\n]+\]\n$/;
+export function stripLabels(messages) {
+  return messages.map(message => {
+    const first = Array.isArray(message?.content) ? message.content[0] : undefined;
+    return first?.type === 'text' && typeof first.text === 'string' && LABEL_BLOCK.test(first.text)
+      ? { ...message, content: message.content.slice(1) } : message;
+  });
+}
+
 // Returns labelled non-system messages, the expected label positions, and the snapshot to verify later.
 // Throws AmbiguousContextMapping when the context cannot be proven to match the session projection.
 export function labelContext(eventMessages, projectionEntries, initialUserId) {

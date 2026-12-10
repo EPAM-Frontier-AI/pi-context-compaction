@@ -1,5 +1,6 @@
 import { Type } from 'typebox';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { stamp } from './schema.mjs';
 
 export default function (pi: ExtensionAPI) {
   const mode = process.env.PI_CONTEXT_MODE || 'model';
@@ -15,7 +16,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on('session_start', () => {
     const automaticCompactionEnabled = pi.getSettings().compaction?.enabled !== false;
-    pi.appendEntry('context-compaction-config', { mode, warningTokens, automaticCompactionEnabled });
+    pi.appendEntry('context-compaction-config', stamp({ mode, warningTokens, automaticCompactionEnabled, warnings: [] }));
     if (mode === 'model' && automaticCompactionEnabled) {
       console.error('context-compaction: model mode requires compaction.enabled=false; automatic compaction is still enabled.');
     }
@@ -31,7 +32,7 @@ export default function (pi: ExtensionAPI) {
     if (warned) return;
     warned = true;
     return { entries: [...event.entries, { type: 'custom_message', customType: 'context-usage-warning',
-      content: `Context usage is about ${Math.round(tokens)} tokens (estimate).`, display: false }] };
+      content: `Context usage is about ${Math.round(tokens)} tokens (estimate).`, display: false, details: stamp() }] };
   });
 
   if (mode === 'model') pi.registerTool({
@@ -73,6 +74,6 @@ export default function (pi: ExtensionAPI) {
       }
     });
     if (compactionAborted) return;
-    pi.sendMessage({ customType: 'context-compaction', content: result, display: false }, { triggerTurn: true });
+    pi.sendMessage({ customType: 'context-compaction', content: result, display: false, details: stamp() }, { triggerTurn: true });
   });
 }
