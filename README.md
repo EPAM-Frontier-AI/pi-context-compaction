@@ -19,11 +19,11 @@ Everything is measured in **Pi's context tokens**, the number Pi reports as `ctx
 **The repository is currently private**; Git needs read access.
 
 ```sh
-pi install git:github.com/EPAM-Frontier-AI/pi-context-compaction
+pi install git:github.com/EPAM-Frontier-AI/pi-context-compaction@v0.2.0
 pi --compaction-strategy model-soft --compaction-warn-at 8000 --compaction-cap-at 40000
 ```
 
-Type `/context-compaction` in Pi to confirm the settings. The extension is **off by default**. To pin an installation, append `@` and a commit hash to the Git source. To uninstall:
+Type `/context-compaction` in Pi to confirm the settings. The extension is **off by default**. A tag can be moved; for an immutable pin, append `@` and the tag's commit hash instead. To uninstall:
 
 ```sh
 pi remove git:github.com/EPAM-Frontier-AI/pi-context-compaction
@@ -37,6 +37,8 @@ pi remove git:github.com/EPAM-Frontier-AI/pi-context-compaction
 | `strategy: model` | Adds the two tools, labels each selectable message `[id:…]` in a request-only copy, and appends a short notice with the current size (`[Context estimate: N tokens before this notice.]`) to the final message. | The original messages stay in the session. The first instruction is never labelled or collapsed. Collapses keep tool calls and their results together. |
 | `strategy: model-soft` | `model`, plus a warning in that notice once the context reaches `warnAtTokens`. | The warning is advice. It stops nothing. |
 | `capAtTokens` (any strategy) | When a run **settles** with the context past the cap, asks Pi to compact with Pi's own summarizer (so any extension on `session_before_compact` still applies). Nothing else is sent: the run is over, and the next prompt starts from the compacted context. | One compaction attempt per settled run, never in the middle of a turn. It adds no turn of its own, so it cannot loop. After a failed or aborted attempt it waits until the context has been seen back under the cap. |
+
+**Overhead.** Labels and the notice added about 8.5 prompt tokens per message in one measurement: a 223-message session on one model, resumed twice with the same prompt, cost 12,751 prompt tokens with `model-soft` against 10,854 with `off`. Treat this as an estimate, not a bound.
 
 Models sometimes copy an `[id:…]` label into their own replies (seen live). The `collapse_context` description says the labels are added by the plugin and must never be written; nothing filters replies, and a copied label is ordinary text with no effect.
 

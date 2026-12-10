@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.0
+
 - **Breaking changes in 0.2.0** (005). Compatibility with earlier settings, entries and study conditions is not kept.
   - **Settings renamed.** `warningTokens` → `warnAtTokens` (flag `--compaction-warn-at`, env `PI_CONTEXT_WARN_AT_TOKENS`); `budgetTokens` → `capAtTokens` (flag `--compaction-cap-at`, env `PI_CONTEXT_CAP_AT_TOKENS`; `0`, the default, means no cap). The old names are ignored with a warning that names the replacement. `autoTriggerRatio`, `keepRecentEvents`, `maxOverflowRetries` and their flags and variables are gone. Strategies are now `off`, `model` and `model-soft`; any other name warns and the default applies.
   - **Unit changed.** One unit everywhere: Pi's context tokens (`ctx.getContextUsage().tokens`), for the warning, the cap and the meter notice. The bytes÷4 "local units" are gone. The notice now reads `[Context estimate: N tokens before this notice.]` and `context-meter-attempt` records `tokens` and `unit: "tokens"` instead of `units`.
