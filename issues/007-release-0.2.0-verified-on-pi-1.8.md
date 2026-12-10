@@ -40,3 +40,32 @@ Another repository wants to install the package at project scope, in `model-soft
 ## Blocked by
 
 [005](./005-context-cap-on-any-provider.md), [006](./006-soft-modes-warn-and-continue.md).
+
+## Release record (11 Dec 2026)
+
+Released as `v0.2.0` at commit `98904d7`. `npm test` on Pi 1.8.0: 62 of 62.
+
+**Live check on `98904d7`, Pi 1.8.0.** `subq/subq-savant-1.4` (OpenAI-compatible, `https://api.subq.ai/v1`), run in an interactive pane in a trusted scratch project. That project loaded this package next to pi-intercom, pi-retry, pi-web-access, pi-btw, pi-model-sort and pine-of-glass, plus another extension that supplies compaction summaries on `session_before_compact`.
+
+The project config was `model-soft`, warn at 3,000, cap at 12,000, plus two unknown keys. It produced:
+- **Config:** warnings for both unknown keys; `sources` of `project` for all three settings.
+- **Meter:** entries with the soft warning attached.
+- **Collapse:** one `collapse_context` (5 targets) and its `context-collapse` entry. The range included an inter-session message.
+- **Retrieve:** `retrieve_context` returned an archived file read.
+- **Cap:**
+  - It fired after a finished run at 17,713 tokens.
+  - The other extension wrote the summary, and the cap entry carried Pi's `firstKeptEntryId`, `41817e78`.
+  - No extra turn followed.
+- **Manual `/compact` straight after:** Pi's "Nothing to compact", recorded as failed by that extension.
+
+**Earlier live run, on `0fb32e6`:**
+- **Cap:** fired twice.
+- **A message sent during a compaction:** queued, then handled afterwards; nothing aborted.
+- **The note left by a collapse:**
+  - its content survived the later summary;
+  - its archived ids did not (see 001).
+- **Copied labels:** models copied `[id:…]` labels into replies, which is now discouraged in the tool description.
+
+**Label overhead:** about 8.5 prompt tokens per message. That is one 223-message session, resumed with the same prompt with labelling off and on: 10,854 vs 12,751 prompt tokens. It's under the 10-token line, so no follow-up.
+
+Cost: a few US cents of SubQ usage.
