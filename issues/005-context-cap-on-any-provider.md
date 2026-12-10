@@ -45,3 +45,8 @@ Make the plugin provider-independent and simpler. Compatibility with earlier set
 ## Blocked by
 
 None.
+
+## Changes during delivery (11 Dec 2026)
+
+- **No continue turn.** The cap fires after a run has finished, so there is nothing to continue. In a live run, a "Continue the task." message made the model do unrequested work. The cap now compacts and waits for the next prompt, and a completed compaction re-arms it.
+- **Hard cap: Option B (removed).** Pi 1.8 sends the request anyway when a `before_provider_request` handler fails, so no provider-independent hard limit is possible.
