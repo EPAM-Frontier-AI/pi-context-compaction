@@ -72,17 +72,19 @@ Nothing in this extension stops a session or refuses a request.
 
 ## Event log
 
-With `logFile` set, every session appends one JSON line per event to that file. Several Pi sessions can share one file. Logging never stops a session: if the file can't be written, you get one warning and logging is off for the rest of that session. Delete the file to start a clean log.
+With `logFile` set, every session appends one JSON line per event to that file. Several Pi sessions can share one file on a local disk; each line is one append, so lines don't interleave (network mounts don't guarantee that). A relative path is taken from each session's working directory, so roles that must share a file should start in the same directory or use an absolute path. Logging never stops a session: if the file can't be written, you get one warning and logging is off for the rest of that session. Writes are synchronous, so a stalled filesystem would stall Pi too. Delete the file to start a clean log.
 
 Every line has `v` (`1`), `ts` (ISO time), `event`, `team` and `member` (from the session name: `pi/dev` gives team `pi` and member `dev`; a name without `/` gives no team), `session` (Pi's session id) and `model` (`provider/id`).
 
 | `event` | When | Extra fields |
 |---|---|---|
 | `start` | Session start | `strategy`, `warnAtTokens`, `capAtTokens`, `warnings` |
-| `compaction` | Pi compacted, for any reason | `kind`: `cap` (this extension's cap), `threshold` or `overflow` (Pi's own automatic compaction), `manual` (`/compact`); `tokensBefore` (Pi's); `tokensAfter` (Pi's estimate of what is left, or `null`) |
-| `compaction-failed` | A compaction failed or was aborted | `kind`, `tokensBefore` (`null`), `error`, `aborted` |
+| `compaction` | Pi compacted, for any reason | `kind`: `cap` (this extension's cap), `threshold` or `overflow` (Pi's own automatic compaction), `manual` (`/compact`; one typed while the cap is compacting is logged as `cap`); `tokensBefore` (Pi's context size); `tokensAfter` (Pi's estimate of the messages left plus the same system-prompt and tool overhead as before, so `tokensBefore − tokensAfter` is what the compaction freed; `null` if unknown) |
+| `compaction-failed` | A compaction failed or was aborted | `kind`, `error` (at most 300 characters), `aborted` |
 | `collapse` | A `collapse_context` took effect | `targets` (number of messages folded into the note), `tokens` (context size then, or `null`) |
+| `collapse-failed` | A `collapse_context` call was refused, or its turn didn't complete | `error` |
 | `retrieve` | A `retrieve_context` returned a message | `id` |
+| `retrieve-failed` | A `retrieve_context` call was refused | `error` |
 
 Only sessions with the extension loaded write lines.
 
@@ -106,9 +108,9 @@ An earlier version of this extension was tested on ten Terminal-Bench 2.1 tasks:
 
 ## Compatibility and development
 
-Tested with **Pi 1.8.0**. Newer versions may work; they haven't been verified. From a trusted checkout, load your changes with `pi -e ./context.ts --compaction-strategy model`. Extensions run with your Pi process's permissions. Shortening what the model sees is **not** deleting or redacting the original session.
+Tested with **Pi 1.8.0 and 1.9.1**. From a trusted checkout, load your changes with `pi -e ./context.ts --compaction-strategy model`. Extensions run with your Pi process's permissions. Shortening what the model sees is **not** deleting or redacting the original session.
 
-To run the offline tests, use Node 22+ and point `PI_PACKAGE_DIR` at Pi 1.8.0's package (the tests refuse older versions). They drive real Pi against in-process fake providers of two API kinds, OpenAI chat completions and Anthropic messages, and call no network:
+To run the offline tests, use Node 22+ and point `PI_PACKAGE_DIR` at a Pi 1.8 or 1.9 package (the tests refuse other versions). They drive real Pi against in-process fake providers of two API kinds, OpenAI chat completions and Anthropic messages, and call no network:
 
 ```sh
 PI_PACKAGE_DIR=/path/to/node_modules/@earendil-works/pi-coding-agent npm test

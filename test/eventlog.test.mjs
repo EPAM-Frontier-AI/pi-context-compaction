@@ -73,3 +73,21 @@ test('a log that cannot be written is reported once and the session carries on',
   assert.equal((result.stderr.match(/Could not write the event log/g) ?? []).length, 1, result.stderr);
   assert.equal(result.entries.filter(e => e.type === 'compaction').length, 1, 'the cap still compacted');
 });
+
+test('a refused retrieval is logged as retrieve-failed with the error, and the model still gets the error', () => {
+  const result = run('model', { plan: 'b,r,f', logFile: LOG });
+  const failed = (result.log ?? []).filter(r => r.event === 'retrieve-failed');
+  assert.equal(failed.length, 1, `${result.stderr}\n${JSON.stringify(result.log)}`);
+  assert.match(failed[0].error, /not found|not enabled|Archived/);
+  assert.ok(failed[0].error.length <= 301);
+  assert.equal((result.log ?? []).filter(r => r.event === 'retrieve').length, 0);
+});
+
+test('tokensAfter keeps the system-prompt overhead that tokensBefore includes', () => {
+  const plain = run('off', { ...GROW, logFile: LOG }).log.find(r => r.event === 'compaction');
+  const padded = run('off', { ...GROW, cap: 4000, systemPadding: 3000, logFile: LOG }).log.find(r => r.event === 'compaction');
+  assert.ok(plain && padded, 'both runs compacted');
+  // The padding is in Pi's context size before and after, so it raises tokensAfter by about the same as tokensBefore.
+  const raise = padded.tokensAfter - plain.tokensAfter, raiseBefore = padded.tokensBefore - plain.tokensBefore;
+  assert.ok(raise > 0.8 * raiseBefore && raise < 1.2 * raiseBefore, `after +${raise}, before +${raiseBefore}`);
+});

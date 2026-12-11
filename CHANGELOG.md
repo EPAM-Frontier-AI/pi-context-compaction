@@ -4,7 +4,7 @@
 
 ## 0.3.0
 
-- **Event log** (`logFile`, flag `--compaction-log-file`, env `PI_CONTEXT_LOG_FILE`; off by default). It writes one JSON line per session start, compaction (kind `cap`, `threshold`, `overflow` or `manual`, with tokens before and after), failed compaction, collapse and retrieval. Each line carries the time, the team and member from the session name, the session id and the model. It covers Pi's own automatic compactions too, through Pi's `session_compact` event. See "Event log" in the README. Session entries are unchanged (`schemaVersion` 2).
+- **Event log** (`logFile`, flag `--compaction-log-file`, env `PI_CONTEXT_LOG_FILE`; off by default). It writes one JSON line per session start, compaction (kind `cap`, `threshold`, `overflow` or `manual`, with tokens before and after on the same footing), failed compaction, collapse and retrieval, and refused collapse and retrieval calls. Each line carries the time, the team and member from the session name, the session id and the model. It covers Pi's own automatic compactions too, through Pi's `session_compact` event. See "Event log" in the README. Session entries are unchanged (`schemaVersion` 2). Tested on Pi 1.8.0 and 1.9.1.
 
 ## 0.2.0
 

@@ -71,6 +71,6 @@ export async function offlineFetch(input, init) {
   const name = { b: 'build_history', c: 'collapse_context', r: 'retrieve_context' }[step];
   if (!name) return respond({ answer: 'Done.', usage });
   const args = name === 'collapse_context' ? collapseArgs(bodyObject.messages, taskCalls)
-    : name === 'retrieve_context' ? { id: process.env.TEST_SCENARIO === 'holder' && taskCalls === 6 ? holderId : selectedResult } : {};
+    : name === 'retrieve_context' ? { id: process.env.TEST_SCENARIO === 'holder' && taskCalls === 6 ? holderId : selectedResult ?? 'not-archived' } : {};
   return respond({ tool: { id: `tc-${taskCalls}`, name, args }, usage });
 }

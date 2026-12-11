@@ -19,6 +19,9 @@ export function compactionKind(reason, capInFlight) {
   return reason === 'manual' && capInFlight ? 'cap' : reason;
 }
 
+// Error text in the log is capped, so one provider error cannot bloat it.
+export const shorten = (text, max = 300) => (text == null ? null : String(text).length > max ? `${String(text).slice(0, max)}…` : String(text));
+
 export function createEventLog({ onError = () => {} } = {}) {
   let path = null;
   return {

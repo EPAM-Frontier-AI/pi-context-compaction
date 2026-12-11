@@ -4,6 +4,7 @@ import { selectRange } from './selective.mjs';
 import { AmbiguousContextMapping, labelContext, snapshotOf, stripLabels } from './labels.mjs';
 import { createMeter, stripMeter } from './meter.mjs';
 import { stamp } from './schema.mjs';
+import { shorten } from './eventlog.mjs';
 
 // Register only for model-driven strategies, after configuration is resolved.
 // Exposes exactly collapse_context and retrieve_context. Selectable events are labelled inline with their
@@ -20,6 +21,11 @@ export function registerSelective(pi, control) {
   // own original and any archive a reused summary carried, so retrieve_context can still reach each one.
   const archiveOf = (branch, id) => branch.findLast(e => e.type === 'custom' && e.customType === 'context-collapse' && e.data?.holder === id)?.data?.archived ?? [];
   let skipped = false;
+  // A refused tool call is logged as `<tool>-failed`, so the log shows attempts as well as successes. The error still reaches the model.
+  const logFailures = (name, run) => async (...args) => {
+    try { return await run(...args); }
+    catch (error) { control.log?.write(args[4], `${name}-failed`, { error: shorten(error?.message ?? error) }); throw error; }
+  };
   // The request goes out unlabelled. The diagnostic entry must never decide whether it does.
   const skip = (reason) => {
     skipped = true;
@@ -31,7 +37,7 @@ export function registerSelective(pi, control) {
     description: 'Replace an ordered range of active event IDs with your own concise summary. The summary takes the place of the first selected event; the other selected events are omitted, and their IDs are listed with the summary. Event IDs appear as [id:…] on selectable messages; the initial instruction is protected and has no ID. Keep whole tool call/result pairs. The [id:…] labels are added by the plugin, not written by anyone: never write an [id:…] label in your own replies. Context estimates are snapshots from each request attempt; treat only the newest notice as the latest available estimate.',
     parameters: Type.Object({ start_id: Type.String(), end_id: Type.String(), summary: Type.String({ minLength: 1, maxLength: 8000 }) }),
     executionMode: 'sequential',
-    async execute(_id, params, signal, _update, ctx) {
+    execute: logFailures('collapse', async (_id, params, signal, _update, ctx) => {
       if (!active()) throw new Error('Context collapse is not enabled in this session');
       if (signal?.aborted) throw new Error('Collapse cancelled');
       if (pending) throw new Error('A collapse is already pending');
@@ -45,12 +51,12 @@ export function registerSelective(pi, control) {
       const archived = [...new Set(targets.flatMap(id => [id, ...archiveOf(branch, id)]))];
       pending = { targets, holder, archived, summary: params.summary };
       return { content: [{ type: 'text', text: 'Collapse scheduled for the completed turn.' }], details: { targets, holder } };
-    },
+    }),
   });
   pi.registerTool({
     name: 'retrieve_context', label: 'Retrieve context', description: 'Retrieve an archived event by its ID from this branch after it was collapsed. Archived IDs appear in collapsed summaries as [archived ids: …].',
     parameters: Type.Object({ id: Type.String() }),
-    async execute(_id, params, _signal, _update, ctx) {
+    execute: logFailures('retrieve', async (_id, params, _signal, _update, ctx) => {
       if (!active()) throw new Error('Context retrieval is not enabled in this session');
       const branch = ctx.sessionManager.getBranch();
       const archived = branch.some(e => e.type === 'custom' && e.customType === 'context-collapse' && e.data?.targets?.includes(params.id));
@@ -68,7 +74,7 @@ export function registerSelective(pi, control) {
       const truncated = truncateHead(text);
       return { content: [{ type: 'text', text: truncated.content + (truncated.truncated ? '\n[Archive text truncated.]' : '') }, ...images],
         details: { id: params.id, truncated: truncated.truncated } };
-    },
+    }),
   });
   // Label only this request's copy. The session projection is the source; any mismatch sends this request unlabelled.
   pi.on('context', (event, ctx) => {
@@ -102,7 +108,7 @@ export function registerSelective(pi, control) {
   pi.on('turn_end', (event, ctx) => {
     if (!pending) return;
     const request = pending; pending = undefined;
-    if (event.outcome !== 'completed') return;
+    if (event.outcome !== 'completed') { control.log?.write(ctx, 'collapse-failed', { error: `turn ${event.outcome}; the collapse was not applied` }); return; }
     control.log?.write(ctx, 'collapse', { targets: request.targets.length, tokens: ctx?.getContextUsage?.()?.tokens ?? null });
     const header = request.archived.length ? `[archived ids: ${request.archived.join(', ')}]\n` : '';
     return { entries: [...event.entries,

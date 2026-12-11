@@ -8,7 +8,7 @@ import { flagKeys, loadConfig, resolveConfig } from './config.mjs';
 import { createCap } from './cap.mjs';
 import { registerSelective } from './selective.ts';
 import { stamp } from './schema.mjs';
-import { compactionKind, createEventLog } from './eventlog.mjs';
+import { compactionKind, createEventLog, shorten } from './eventlog.mjs';
 
 export default function (pi) {
   for (const name of Object.values(flagKeys)) pi.registerFlag(name, { type: 'string', description: `Context compaction ${name}` });
@@ -21,6 +21,7 @@ export default function (pi) {
 
   pi.on('session_start', (_event, ctx) => {
     cap.reset();
+    capInFlight = false;
     selective?.reset();
     try {
       const flags = Object.fromEntries(Object.values(flagKeys).map(name => [name, pi.getFlag(name)]));
@@ -61,17 +62,28 @@ export default function (pi) {
   });
 
   // Every compaction Pi makes, whoever asked for it: Pi's threshold or overflow, a /compact, or the cap.
+  // `tokensBefore` is Pi's context size, which includes the system prompt and tool definitions; the messages estimate does
+  // not. So `tokensAfter` is the messages left plus the same overhead measured just before, which makes the two comparable.
+  const messageTokens = (ctx) => ctx.sessionManager.buildSessionProjection().messages.reduce((sum, m) => sum + estimateTokens(m), 0);
+  let messagesBefore = null;
+  pi.on('session_before_compact', (_event, ctx) => {
+    try { messagesBefore = messageTokens(ctx); } catch { messagesBefore = null; }
+  });
   pi.on('session_compact', (event, ctx) => {
+    const tokensBefore = event.compactionEntry?.tokensBefore ?? null;
     let tokensAfter = null;
-    try { tokensAfter = ctx.sessionManager.buildSessionProjection().messages.reduce((sum, m) => sum + estimateTokens(m), 0); }
-    catch { /* the size after is a nice-to-have */ }
-    log.write(ctx, 'compaction', { kind: compactionKind(event.reason, capInFlight),
-      tokensBefore: event.compactionEntry?.tokensBefore ?? null, tokensAfter });
+    try {
+      const overhead = tokensBefore != null && messagesBefore != null ? Math.max(0, tokensBefore - messagesBefore) : 0;
+      tokensAfter = messageTokens(ctx) + overhead;
+    } catch { /* the size after is a nice-to-have */ }
+    messagesBefore = null;
+    log.write(ctx, 'compaction', { kind: compactionKind(event.reason, capInFlight), tokensBefore, tokensAfter });
   });
   pi.on('session_compact_failed', (event, ctx) => {
     if (event.reason === 'manual') lastFailure = event;
-    log.write(ctx, 'compaction-failed', { kind: compactionKind(event.reason, capInFlight), tokensBefore: null,
-      error: event.errorMessage ?? null, aborted: Boolean(event.aborted) });
+    messagesBefore = null;
+    log.write(ctx, 'compaction-failed', { kind: compactionKind(event.reason, capInFlight),
+      error: shorten(event.errorMessage), aborted: Boolean(event.aborted) });
   });
 
   // The cap. `agent_settled` is final: the run is over and Pi will not continue by itself, so compacting here cannot
