@@ -16,8 +16,6 @@ Everything is measured in **Pi's context tokens**, the number Pi reports as `ctx
 
 ## Install and try it
 
-**The repository is currently private**; Git needs read access.
-
 ```sh
 pi install git:github.com/EPAM-Frontier-AI/pi-context-compaction@v0.2.0
 pi --compaction-strategy model-soft --compaction-warn-at 8000 --compaction-cap-at 40000
