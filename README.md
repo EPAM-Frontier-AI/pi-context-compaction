@@ -82,7 +82,7 @@ Every line has `v` (`1`), `ts` (ISO time), `event`, `team` and `member` (from th
 | `compaction` | Pi compacted, for any reason | `kind`: `cap` (this extension's cap), `threshold` or `overflow` (Pi's own automatic compaction), `manual` (`/compact`; one typed while the cap is compacting is logged as `cap`); `tokensBefore` (Pi's context size); `tokensAfter` (Pi's estimate of the messages left plus the same system-prompt and tool overhead as before, so `tokensBefore − tokensAfter` is what the compaction freed; `null` if unknown) |
 | `compaction-failed` | A compaction failed or was aborted | `kind`, `error` (at most 300 characters), `aborted` |
 | `collapse` | A `collapse_context` took effect | `targets` (number of messages folded into the note), `tokens` (context size then, or `null`) |
-| `collapse-failed` | A `collapse_context` call was refused, or its turn didn't complete | `error` |
+| `collapse-failed` | A `collapse_context` call was refused, or its turn didn't complete (a collapse still pending when the session ends leaves no line) | `error` |
 | `retrieve` | A `retrieve_context` returned a message | `id` |
 | `retrieve-failed` | A `retrieve_context` call was refused | `error` |
 

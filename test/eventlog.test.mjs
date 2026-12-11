@@ -84,10 +84,12 @@ test('a refused retrieval is logged as retrieve-failed with the error, and the m
 });
 
 test('tokensAfter keeps the system-prompt overhead that tokensBefore includes', () => {
-  const plain = run('off', { ...GROW, logFile: LOG }).log.find(r => r.event === 'compaction');
-  const padded = run('off', { ...GROW, cap: 4000, systemPadding: 3000, logFile: LOG }).log.find(r => r.event === 'compaction');
+  // Same plan and cap, so both runs compact at the same point; only the system prompt differs. With the overhead carried
+  // over, the padding appears in both before and after, and what the compaction freed stays about the same.
+  const at = (padding) => run('off', { ...GROW, systemPadding: padding, logFile: LOG }).log.find(r => r.event === 'compaction');
+  const plain = at(1), padded = at(3000);
   assert.ok(plain && padded, 'both runs compacted');
-  // The padding is in Pi's context size before and after, so it raises tokensAfter by about the same as tokensBefore.
-  const raise = padded.tokensAfter - plain.tokensAfter, raiseBefore = padded.tokensBefore - plain.tokensBefore;
-  assert.ok(raise > 0.8 * raiseBefore && raise < 1.2 * raiseBefore, `after +${raise}, before +${raiseBefore}`);
+  assert.ok(padded.tokensBefore > plain.tokensBefore + 500, 'the padding is in Pi\'s context size');
+  const freed = (c) => c.tokensBefore - c.tokensAfter;
+  assert.ok(Math.abs(freed(padded) - freed(plain)) < 0.1 * freed(plain), `freed ${freed(plain)} vs ${freed(padded)}`);
 });
