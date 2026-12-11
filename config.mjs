@@ -4,9 +4,9 @@ import { join } from 'node:path';
 // Configuration never stops a session: a problem becomes an entry in `warnings` and the affected setting (or file) is
 // ignored, so the remaining sources and defaults apply. To add a setting, add it to `defaults`, `envKeys`, `flagKeys` and
 // `parseValue`. Every size is in Pi's context tokens (`ctx.getContextUsage().tokens`); 0 switches a size off.
-const defaults = { strategy: 'off', warnAtTokens: 16000, capAtTokens: 0 };
-const envKeys = { strategy: 'PI_CONTEXT_STRATEGY', warnAtTokens: 'PI_CONTEXT_WARN_AT_TOKENS', capAtTokens: 'PI_CONTEXT_CAP_AT_TOKENS' };
-const flagKeys = { strategy: 'compaction-strategy', warnAtTokens: 'compaction-warn-at', capAtTokens: 'compaction-cap-at' };
+const defaults = { strategy: 'off', warnAtTokens: 16000, capAtTokens: 0, logFile: '' };
+const envKeys = { strategy: 'PI_CONTEXT_STRATEGY', warnAtTokens: 'PI_CONTEXT_WARN_AT_TOKENS', capAtTokens: 'PI_CONTEXT_CAP_AT_TOKENS', logFile: 'PI_CONTEXT_LOG_FILE' };
+const flagKeys = { strategy: 'compaction-strategy', warnAtTokens: 'compaction-warn-at', capAtTokens: 'compaction-cap-at', logFile: 'compaction-log-file' };
 const strategies = ['off', 'model', 'model-soft'];
 // Names from before 0.2.0 get a pointer instead of a bare "unknown".
 const retired = { budgetTokens: 'capAtTokens', warningTokens: 'warnAtTokens', autoTriggerRatio: null, keepRecentEvents: null, maxOverflowRetries: null };
@@ -15,6 +15,11 @@ const retired = { budgetTokens: 'capAtTokens', warningTokens: 'warnAtTokens', au
 function parseValue(key, value, fromText) {
   if (key === 'strategy') {
     if (!strategies.includes(value)) throw new Error(`Invalid context strategy (expected one of ${strategies.join(', ')})`);
+    return value;
+  }
+  if (key === 'logFile') {
+    // A path for the event log; relative paths are taken from the session's working directory. Empty switches it off.
+    if (typeof value !== 'string') throw new Error('Invalid logFile (expected a path, or "" for off)');
     return value;
   }
   if (fromText) {

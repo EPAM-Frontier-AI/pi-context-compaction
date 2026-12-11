@@ -4,6 +4,7 @@ Two opt-in ways to keep a long [Pi](https://pi.dev) session small, on any provid
 
 - **Model-managed context** (`model`, `model-soft`): the model replaces a stretch of conversation with its own short note, and can read the original back by ID. Nothing is deleted from the session.
 - **A turn-boundary cap** (`capAtTokens`): when a run ends past a size you choose, Pi compacts with its own summarizer, ready for the next prompt.
+- **An event log** (`logFile`): one line per compaction, collapse and retrieval, so you can see how models and Pi actually use it.
 
 Everything is measured in **Pi's context tokens**, the number Pi reports as `ctx.getContextUsage().tokens`. It is Pi's estimate, not the provider's bill. The extension reads Pi's messages and that number only, so it has no list of providers or models.
 
@@ -17,7 +18,7 @@ Everything is measured in **Pi's context tokens**, the number Pi reports as `ctx
 ## Install and try it
 
 ```sh
-pi install git:github.com/EPAM-Frontier-AI/pi-context-compaction@v0.2.0
+pi install git:github.com/EPAM-Frontier-AI/pi-context-compaction@v0.3.0
 pi --compaction-strategy model-soft --compaction-warn-at 8000 --compaction-cap-at 40000
 ```
 
@@ -58,6 +59,7 @@ Flags override environment variables, which override a trusted project's `.pi/co
 | `--compaction-strategy` | `strategy` | `PI_CONTEXT_STRATEGY` | `off` (`off`, `model`, `model-soft`) |
 | `--compaction-warn-at` | `warnAtTokens` | `PI_CONTEXT_WARN_AT_TOKENS` | `16000` (used by `model-soft`) |
 | `--compaction-cap-at` | `capAtTokens` | `PI_CONTEXT_CAP_AT_TOKENS` | `0` (no cap) |
+| `--compaction-log-file` | `logFile` | `PI_CONTEXT_LOG_FILE` | `""` (no log). A relative path is taken from the session's working directory. |
 
 ## What warns, and what stops
 
@@ -67,6 +69,22 @@ Nothing in this extension stops a session or refuses a request.
 - **Strategy setup:** if the model tools cannot be set up, the session continues without them and the problem is a warning.
 - **Labels:** if a request's labels cannot be matched to Pi's session, or something changed them after labelling, that one request goes out unlabelled and without a notice, a `context-labels-skipped` entry records the reason, and the next request tries again.
 - **The cap:** a compaction that fails or is aborted is recorded in a `context-cap-compaction` entry and nothing else happens.
+
+## Event log
+
+With `logFile` set, every session appends one JSON line per event to that file. Several Pi sessions can share one file. Logging never stops a session: if the file can't be written, you get one warning and logging is off for the rest of that session. Delete the file to start a clean log.
+
+Every line has `v` (`1`), `ts` (ISO time), `event`, `team` and `member` (from the session name: `pi/dev` gives team `pi` and member `dev`; a name without `/` gives no team), `session` (Pi's session id) and `model` (`provider/id`).
+
+| `event` | When | Extra fields |
+|---|---|---|
+| `start` | Session start | `strategy`, `warnAtTokens`, `capAtTokens`, `warnings` |
+| `compaction` | Pi compacted, for any reason | `kind`: `cap` (this extension's cap), `threshold` or `overflow` (Pi's own automatic compaction), `manual` (`/compact`); `tokensBefore` (Pi's); `tokensAfter` (Pi's estimate of what is left, or `null`) |
+| `compaction-failed` | A compaction failed or was aborted | `kind`, `tokensBefore` (`null`), `error`, `aborted` |
+| `collapse` | A `collapse_context` took effect | `targets` (number of messages folded into the note), `tokens` (context size then, or `null`) |
+| `retrieve` | A `retrieve_context` returned a message | `id` |
+
+Only sessions with the extension loaded write lines.
 
 ## Session entries
 

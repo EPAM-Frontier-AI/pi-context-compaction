@@ -13,12 +13,12 @@ test('CLI overrides env, trusted project, agent config and defaults independentl
   assert.equal(result.values.warnAtTokens, 300);
   assert.equal(result.values.strategy, 'model-soft');
   assert.deepEqual([result.sources.capAtTokens, result.sources.warnAtTokens, result.sources.strategy], ['cli', 'env', 'agent']);
-  assert.deepEqual(Object.keys(result.values).sort(), ['capAtTokens', 'strategy', 'warnAtTokens']);
+  assert.deepEqual(Object.keys(result.values).sort(), ['capAtTokens', 'logFile', 'strategy', 'warnAtTokens']);
 });
 
 test('defaults: strategy off, a 16000-token warning level, no cap', () => {
   const { values } = resolveConfig({ env: {}, flags: {} });
-  assert.deepEqual(values, { strategy: 'off', warnAtTokens: 16000, capAtTokens: 0 });
+  assert.deepEqual(values, { strategy: 'off', warnAtTokens: 16000, capAtTokens: 0, logFile: '' });
 });
 
 test('untrusted project configuration is ignored without reading its invalid file', () => {
@@ -50,7 +50,7 @@ test('names from before 0.2.0 warn with their replacement and are ignored', () =
   assert.match(result.warnings[0], /"budgetTokens" was removed in 0\.2\.0; use capAtTokens/);
   assert.match(result.warnings[1], /"warningTokens" was removed in 0\.2\.0; use warnAtTokens/);
   assert.doesNotMatch(result.warnings[2], /use /);
-  assert.deepEqual(result.values, { strategy: 'off', warnAtTokens: 16000, capAtTokens: 0 });
+  assert.deepEqual(result.values, { strategy: 'off', warnAtTokens: 16000, capAtTokens: 0, logFile: '' });
 });
 
 test('a bad value warns and that key does not take it; the other keys keep their configured values', () => {
@@ -117,4 +117,12 @@ test('strategy names: off, model and model-soft load from every source; every ot
       assert.equal(result.values.strategy, 'off', old);
     }
   }
+});
+
+test('logFile is a path from any source, empty by default (off); a non-string is a warning', () => {
+  assert.equal(resolveConfig({ project: { logFile: '.team/log.jsonl' }, projectTrusted: true }).values.logFile, '.team/log.jsonl');
+  assert.equal(resolveConfig({ env: { PI_CONTEXT_LOG_FILE: '/tmp/a.jsonl' } }).values.logFile, '/tmp/a.jsonl');
+  const bad = resolveConfig({ project: { logFile: 5 }, projectTrusted: true });
+  assert.equal(bad.values.logFile, '');
+  assert.match(bad.warnings.join(), /logFile/);
 });

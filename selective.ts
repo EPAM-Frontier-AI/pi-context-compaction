@@ -56,6 +56,7 @@ export function registerSelective(pi, control) {
       const archived = branch.some(e => e.type === 'custom' && e.customType === 'context-collapse' && e.data?.targets?.includes(params.id));
       const entry = archived ? branch.find(e => e.id === params.id) : undefined;
       if (!entry) throw new Error('Archived event not found on the active branch');
+      control.log?.write(ctx, 'retrieve', { id: params.id });
       const images = [];
       const text = JSON.stringify(entry, (_key, value) => {
         if (value && typeof value === 'object' && value.type === 'image' && typeof value.data === 'string') {
@@ -98,10 +99,11 @@ export function registerSelective(pi, control) {
     catch { skip('label-error'); return { messages: stripMeter(stripLabels(event.messages)) }; }
     if (snapshot !== expectedSnapshot) { skip('label-mismatch'); return { messages: stripMeter(stripLabels(event.messages)) }; }
   });
-  pi.on('turn_end', (event) => {
+  pi.on('turn_end', (event, ctx) => {
     if (!pending) return;
     const request = pending; pending = undefined;
     if (event.outcome !== 'completed') return;
+    control.log?.write(ctx, 'collapse', { targets: request.targets.length, tokens: ctx?.getContextUsage?.()?.tokens ?? null });
     const header = request.archived.length ? `[archived ids: ${request.archived.join(', ')}]\n` : '';
     return { entries: [...event.entries,
       { type: 'context_edit', targetId: request.holder, replacement: { content: `${header}${request.summary}` } },
