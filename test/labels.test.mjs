@@ -179,3 +179,12 @@ test('stripLabels removes only a leading label block, shallowly, and tolerates u
   assert.equal(c, lookalike, 'a label-like prefix inside real text stays');
   assert.equal(d, stringy);
 });
+
+test('a collapse summary keeps its [archived ids: …] list: it is not a label token, so the copied-label remover leaves it', () => {
+  const summary = copied('[archived ids: 0a1b2c3d, 4e5f6a7b]\nRecovered summary of the earlier work.').messages[0];
+  assert.equal(replay(summary), summary, 'passed through as the same object');
+  const alone = copied('[archived ids: 0a1b2c3d]').messages[0];
+  assert.equal(replay(alone), alone);
+  const mixed = copied('[id:copied1]\n[archived ids: 0a1b2c3d]\nSummary.').messages[0];
+  assert.equal(replay(mixed).content[0].text, '[archived ids: 0a1b2c3d]\nSummary.', 'only the copied label goes');
+});
