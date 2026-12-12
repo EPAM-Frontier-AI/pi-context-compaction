@@ -1,7 +1,7 @@
 import { Type } from 'typebox';
 import { truncateHead } from '@earendil-works/pi-coding-agent';
 import { selectRange } from './selective.mjs';
-import { AmbiguousContextMapping, labelContext, snapshotOf, stripLabels } from './labels.mjs';
+import { AmbiguousContextMapping, labelContext, snapshotOf, stripCopiedLabels, stripLabels } from './labels.mjs';
 import { createMeter, stripMeter } from './meter.mjs';
 import { stamp } from './schema.mjs';
 import { shorten } from './eventlog.mjs';
@@ -34,7 +34,7 @@ export function registerSelective(pi, control) {
   };
   pi.registerTool({
     name: 'collapse_context', label: 'Collapse context',
-    description: 'Replace an ordered range of active event IDs with your own concise summary. The summary takes the place of the first selected event; the other selected events are omitted, and their IDs are listed with the summary. Event IDs appear as [id:…] on selectable messages; the initial instruction is protected and has no ID. Keep whole tool call/result pairs. The [id:…] labels are added by the plugin, not written by anyone: never write an [id:…] label in your own replies. Context estimates are snapshots from each request attempt; treat only the newest notice as the latest available estimate.',
+    description: 'Replace an ordered range of active event IDs with your own concise summary. The summary takes the place of the first selected event; the other selected events are omitted, and their IDs are listed with the summary. Event IDs appear as [id:…] on user messages, notes and tool results, never on your own replies; give the first and last labelled message of the range, and your own turns between them are included. A tool result at the start brings the turn that made the call. If one turn made several calls, end the range at its last result. The initial instruction is protected and has no ID. The [id:…] labels are added by the plugin, not written by anyone: never write an [id:…] label in your own replies. Context estimates are snapshots from each request attempt; treat only the newest notice as the latest available estimate.',
     parameters: Type.Object({ start_id: Type.String(), end_id: Type.String(), summary: Type.String({ minLength: 1, maxLength: 8000 }) }),
     executionMode: 'sequential',
     execute: logFailures('collapse', async (_id, params, signal, _update, ctx) => {
@@ -92,6 +92,11 @@ export function registerSelective(pi, control) {
       if (labelled.positions.length || messages.some((message, i) => message !== labelled.messages[i])) return { messages };
     } catch (error) {
       skip(error instanceof AmbiguousContextMapping ? error.message : 'label-error');
+      // Unlabelled, but a label the model copied into a reply must not be replayed back to it.
+      try {
+        const clean = event.messages.map(stripCopiedLabels);
+        if (clean.some((message, i) => message !== event.messages[i])) return { messages: clean };
+      } catch { /* a request that cannot be inspected goes out as it is */ }
     }
   });
   // Scope: this compares the exact labelled snapshot (label bytes and full message contents) with what this hook

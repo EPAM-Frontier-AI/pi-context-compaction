@@ -129,7 +129,7 @@ const chronological = result => result.entries.filter(e => e.type === 'message' 
 test('middle collapse replaces the first selected event in place, keeps chronology and lists archived IDs', () => {
   const result = scenario('middle');
   assert.equal(result.fetch.length, 6, `${result.stderr}\n${result.stdout}`);
-  const [, a1, r1, a2, r2, a3] = chronological(result);
+  const [, a1, r1, a2, r2, a3, r3] = chronological(result);
   const audits = custom(result, 'context-collapse');
   assert.equal(audits.length, 1);
   assert.equal(audits[0].holder, a2);
@@ -138,7 +138,8 @@ test('middle collapse replaces the first selected event in place, keeps chronolo
   assert.deepEqual(edits.map(e => [e.targetId, e.replacement === null]), [[a2, false], [r2, true]]);
   const after = JSON.stringify(result.fetch[4].body.messages);
   const at = id => after.indexOf(`[id:${id}]`);
-  assert.ok(after.indexOf('Complete the task.') >= 0 && after.indexOf('Complete the task.') < at(a1) && at(a1) < at(r1) && at(r1) < at(a2) && at(a2) < at(a3), 'summary keeps the middle position');
+  assert.ok(after.indexOf('Complete the task.') >= 0 && after.indexOf('Complete the task.') < at(r1) && at(r1) < after.indexOf('Recovered summary') && after.indexOf('Recovered summary') < at(r3), 'summary keeps the middle position');
+  assert.ok([a1, a2, a3].every(id => at(id) === -1), 'no assistant turn is labelled');
   assert.ok(after.includes(`[archived ids: ${a2}, ${r2}]`));
   assert.equal(at(r2), -1, 'omitted event is not projected');
   assert.ok(after.includes('Recovered summary'));
@@ -161,8 +162,8 @@ test('two collapses keep both archives retrievable; a later collapse carries ear
   const ids = chronological(carry);
   const audits = custom(carry, 'context-collapse');
   assert.equal(audits.length, 2);
-  assert.equal(audits[1].holder, ids[3]);
-  assert.deepEqual(audits[1].archived.slice().sort(), [ids[3], ids[4], ids[5], ids[6]].sort());
+  assert.equal(audits[1].holder, ids[1], 'the range starts at the first result, which reaches back to its call');
+  assert.deepEqual(audits[1].archived.slice().sort(), [ids[1], ids[2], ids[3], ids[4], ids[5], ids[6]].sort(), 'it covers the earlier summary, so that archive is carried forward');
   assert.match(JSON.stringify(carry.fetch[6].body.messages), /(?:data ){40}/, 'earlier archive stays retrievable');
 });
 
@@ -334,4 +335,38 @@ test('every entry the plugin writes carries schemaVersion 2, and the expected en
   for (const name of ['context-compaction-config', 'context-meter-attempt', 'context-collapse', 'context-labels-skipped', 'context-cap-compaction']) {
     assert.ok(seen.has(name), `${name} was exercised`);
   }
+});
+
+// --- 009: never label the model's own turns -------------------------------------------------------------
+const roleOf = m => m.role;
+const textOf = m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content);
+
+test('no assistant turn is ever labelled in a real request, on every provider kind, and tool results still are', () => {
+  for (const provider of KINDS) {
+    const result = scenario('selective', 'model', { provider });
+    assert.ok(result.fetch.length >= 3, `${provider}\n${result.stderr}`);
+    for (const row of result.fetch) {
+      const assistants = row.body.messages.filter(m => roleOf(m) === 'assistant');
+      assert.ok(assistants.every(m => !/\[id:/.test(textOf(m))), `${provider}: an assistant turn carries a label`);
+    }
+    assert.match(JSON.stringify(result.fetch[2].body.messages), /\[id:[0-9a-f]+\]/, `${provider}: tool results are labelled`);
+  }
+});
+
+test('labels the model copied into a reply are removed from every replay of it, and the session keeps them', () => {
+  for (const provider of KINDS) {
+    const result = run('model', { plan: 'l,b,f', provider });
+    assert.equal(result.fetch.length, 3, `${provider}\n${result.stderr}`);
+    for (const row of result.fetch.slice(1)) {
+      assert.ok(!JSON.stringify(row.body.messages).includes('deadbeef'), `${provider}: a copied label was replayed`);
+      assert.match(JSON.stringify(row.body.messages), /Working on it\./, `${provider}: the rest of the reply is kept`);
+    }
+    assert.ok(JSON.stringify(result.entries).includes('deadbeef0'), `${provider}: the session entry keeps the original bytes`);
+  }
+});
+
+test('the collapse tool says labels sit on user messages and tool results, never on its own turns, and that a range covers them', () => {
+  const tool = run('model').fetch[0].body.tools.map(t => t.function ?? t).find(t => t.name === 'collapse_context');
+  assert.match(tool.description, /never on your own/i);
+  assert.match(tool.description, /your own (?:turns|replies) between/i);
 });

@@ -23,22 +23,17 @@ test('labels selectable events inline, keeps the protected initial instruction b
   const f = fixture();
   const { messages, projection } = f;
   const { messages: labelled, positions } = labelContext(messages, projection, 'u0');
-  assert.deepEqual(positions, [{ index: 2, id: 'a1' }, { index: 3, id: 'r1' }, { index: 4, id: 'c1' }]);
+  assert.deepEqual(positions, [{ index: 3, id: 'r1' }, { index: 4, id: 'c1' }], 'user, custom and tool-result messages only: never the model\'s own turn');
   assert.equal(labelled.length, messages.length, 'no messages added or removed');
   assert.deepEqual(labelled.map(m => m.role), messages.map(m => m.role), 'roles and order preserved');
   assert.equal(labelled[0], messages[0], 'protected initial instruction is passed through unchanged');
   assert.equal(labelled[1].role, 'compactionSummary', 'non-selectable entry stays unlabelled');
-  const [thinking, text, call] = f.assistant.messages[0].content;
-  assert.equal(labelled[2].content[1], thinking);
-  assert.equal(labelled[2].content[2], text);
-  assert.equal(labelled[2].content[3], call);
-  assert.equal(labelled[2].content[2].textSignature, 'opaque-text-sig');
-  assert.equal(labelled[2].content[1].thinkingSignature, 'opaque-replay-data');
+  assert.equal(labelled[2], messages[2], 'the assistant turn is passed through as the same object, unlabelled');
   assert.equal(labelled[3].toolCallId, 'tc');
   assert.equal(labelled[3].content[2], f.result.messages[0].content[1]);
   assert.equal(labelled[4].content[2], f.note.messages[0].content[1]);
   assert.equal(labelled[4].content[2].data, 'iVBORw0KGgo=');
-  assert.equal(labelled[2].content[0].text, '[id:a1]\n');
+  assert.equal(labelled[3].content[0].text, '[id:r1]\n');
   assert.equal(messages[0].content, 'Initial instruction.', 'source message not mutated');
 });
 
@@ -86,14 +81,59 @@ test('thinking-only and failed or aborted assistant turns get no label, so no la
   assert.equal(labelled[1].content[0], sig, 'thinking block keeps its identity and signature');
 });
 
-test('a replayable assistant turn with thinking keeps its original blocks and is labelled once, as a prefix', () => {
+test('no assistant message is ever labelled, whatever it holds', () => {
   const user = entry('u0', { role: 'user', content: 'Go.' });
-  const turn = entry('a5', { role: 'assistant', stopReason: 'toolUse', content: [sig, signedText] });
-  const { messages: labelled, positions } = labelContext([user.messages[0], turn.messages[0]], [user, turn], 'u0');
-  assert.deepEqual(positions, [{ index: 1, id: 'a5' }]);
-  assert.equal(labelled[1].content.length, 3);
-  assert.equal(labelled[1].content[1], sig);
-  assert.equal(labelled[1].content[2], signedText);
+  const turns = [
+    entry('a5', { role: 'assistant', stopReason: 'toolUse', content: [sig, signedText] }),
+    entry('a6', { role: 'assistant', content: [{ type: 'toolCall', id: 'tc6', name: 'read', arguments: {} }] }),
+    entry('a7', { role: 'assistant', content: [{ type: 'text', text: 'Plain answer.' }] })];
+  const projection = [user, ...turns];
+  const { messages: labelled, positions } = labelContext(projection.map(e => e.messages[0]), projection, 'u0');
+  assert.deepEqual(positions, []);
+  labelled.forEach((m, i) => assert.equal(m, projection[i].messages[0], `message ${i} is the same object`));
+  assert.ok(!JSON.stringify(labelled).includes('[id:'));
+});
+
+const copied = (text, extra = []) => entry('a8', { role: 'assistant', content: [...extra, { type: 'text', text }] });
+const replay = (given) => {
+  const message = given.messages?.[0] ?? given;
+  const user = entry('u0', { role: 'user', content: 'Go.' });
+  const turn = { sourceEntry: { id: 'a8', type: 'message', message }, messages: [message] };
+  return labelContext([user.messages[0], message], [user, turn], 'u0').messages[1];
+};
+
+test('labels a reply copied from the model is removed from the request copy: standalone, leading and trailing ones, repeated', () => {
+  const column = replay(copied('[id:18227242]\n[id:18227243]\n[id:18227244]\n')).content;
+  assert.deepEqual(column, [], 'a reply that was only labels leaves no empty text block');
+  assert.equal(replay(copied('[id:abc123] Done, the tests pass.')).content[0].text, 'Done, the tests pass.');
+  assert.equal(replay(copied('[id:abc][id:def]\nDone.\n[id:ghi]')).content[0].text, 'Done.');
+  assert.equal(replay(copied('First line.\n[id:abc]\nSecond line.')).content[0].text, 'First line.\nSecond line.');
+  assert.equal(replay(copied('  [id:abc]   \r\nText.')).content[0].text, 'Text.');
+});
+
+test('the session keeps the original bytes: stripping works on a copy and keeps every other block', () => {
+  const original = copied('[id:abc]\nAnswer.', [sig, { type: 'toolCall', id: 'tc9', name: 'read', arguments: {} }]);
+  const before = JSON.stringify(original.messages[0]);
+  const out = replay(original.messages[0]);
+  assert.equal(JSON.stringify(original.messages[0]), before, 'the session message is not mutated');
+  assert.notEqual(out, original.messages[0]);
+  assert.equal(out.content[0], sig, 'thinking block keeps its identity and signature');
+  assert.equal(out.content[1], original.messages[0].content[1], 'the tool call keeps its identity');
+  assert.equal(out.content[2].text, 'Answer.');
+  assert.equal(snapshotOf([out]), snapshotOf([structuredClone(out)]));
+});
+
+test('ordinary text that mentions a label is not mangled: only whole label tokens at the edges or alone on a line are removed', () => {
+  for (const text of ['Use the [id:abc] shown with each message to refer to it.', 'The label looks like `[id:…]` and the plugin adds it.', 'See [id:abc] and [id:def] above.',
+    'Write [id: abc] with a space? no.', 'array[id:3] is a slice', 'Line one.\nThe [id:abc] label is not mine.\nLine three.']) {
+    const message = copied(text).messages[0];
+    assert.equal(replay(message), message, `unchanged and the same object: ${text}`);
+  }
+});
+
+test('a message that holds no copied label is passed through as the same object', () => {
+  const message = copied('Nothing to remove here.').messages[0];
+  assert.equal(replay(message), message);
 });
 
 test('snapshot is unchanged for an identical copy of the labelled request', () => {

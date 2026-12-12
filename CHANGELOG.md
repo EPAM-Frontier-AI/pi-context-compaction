@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.4.0
+
+- **The model's own turns are never labelled** (009; supersedes 002). Labels `[id:…]` go only on user messages, notes and tool results. Models saw their replies begin with a label and learned to write one (replies that opened with a label, a column of bare labels until the run was aborted). A collapse names the first and last labelled message of a range and the model's own turns between them are covered; a tool result at the start brings the turn that made the call, so a call and its result are never split. An assistant message is no longer a valid endpoint.
+- **Copied labels are removed from replays.** An `[id:…]` the model wrote in a reply (alone on a line, or at the start or end of the text) is removed from the request-only copy; the session keeps the original bytes. A mention inside a sentence is untouched. This also applies to a request that goes out unlabelled.
+- `collapse_context` description updated for the new addressing. **The measured condition changes**, so results from 0.3.x are not comparable.
+
 ## 0.3.0
 
 - **Event log** (`logFile`, flag `--compaction-log-file`, env `PI_CONTEXT_LOG_FILE`; off by default). It writes one JSON line per session start, compaction (kind `cap`, `threshold`, `overflow` or `manual`, with tokens before and after on the same footing), failed compaction, collapse and retrieval, and refused collapse and retrieval calls. Each line carries the time, the team and member from the session name, the session id and the model. It covers Pi's own automatic compactions too, through Pi's `session_compact` event. See "Event log" in the README. Session entries are unchanged (`schemaVersion` 2). Tested on Pi 1.8.0 and 1.9.1.
